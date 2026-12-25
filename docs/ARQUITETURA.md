@@ -13,11 +13,31 @@ Fora do alcance por enquanto: firmware ou processador maliciosos, ataque físico
 | Alvo | O que o invasor encontra | Estado |
 |---|---|---|
 | Credencial usada por um app | Token aleatório, inútil para outro processo ou destino | pronto no núcleo |
-| Arquivo de outro app | Nada: sem capability, não há como pedir | pronto no núcleo |
-| Segredo lido por app legítimo invadido | O app pode ver, mas não consegue enviar para fora | pronto no núcleo |
-| Isca | Miragem e registro de auditoria | pronto no núcleo; mundo falso planejado |
+| Arquivo de outro app | Nada: sem capability, não há como pedir | pronto |
+| Segredo lido por app legítimo invadido | O app pode ver, mas não consegue enviar para fora | pronto |
+| Memória do kernel ou de outro processo | Nada: a tentativa encerra o invasor | pronto |
+| Isca | Miragem e registro de auditoria | pronto, com uma única resposta falsa; mundo falso planejado |
 | Disco roubado | Dados cifrados com chave presa ao hardware | planejado |
 | Tráfego gravado hoje | Conteúdo protegido também contra computador quântico futuro | planejado |
+
+## Isolamento (pronto)
+
+- **Espaços separados.** Os programas ficam em uma faixa própria de endereços. O kernel aparece no mapa de cada processo só como páginas de supervisor.
+- **Escrita ou execução, nunca as duas.** Vale para programas e para o próprio kernel, cujas seções são mapeadas uma a uma.
+- **Fronteira única.** Programas entram no kernel só por exceção, interrupção ou `int 0x50`. As flags do programa são descartadas na entrada e saneadas na volta.
+- **Ponteiros.** O kernel traduz o endereço pelas tabelas do processo e copia pelo endereço físico. SMEP e SMAP, quando existem, ficam sempre ligados.
+- **Sem FPU.** Os registradores vetoriais estão desligados, então não carregam dados de um processo para outro.
+- **Sem interpretar executáveis.** Os programas são convertidos em segmentos simples na compilação.
+- **Pilhas com guarda.** Estourar a pilha, de um programa ou do kernel, é uma falha detectada.
+
+| Chamada | Função |
+|---|---|
+| `SAIR` | encerra o processo |
+| `CEDER` | passa a vez |
+| `LER` | lê um objeto por meio de um handle |
+| `ESCREVER` | escreve em um objeto por meio de um handle |
+
+A conversa entre processos usa um objeto canal, que guarda uma mensagem por vez.
 
 ## Entrar sem senha (planejado)
 
@@ -73,8 +93,13 @@ A assinatura "Powered by Mariana BS" aparece na tela de boot.
 
 ## Limites conhecidos
 
-- O núcleo decide, mas o kernel ainda não impõe as decisões: não há processos nem isolamento de memória.
-- O kernel ainda usa as tabelas de páginas deixadas pelo firmware e não trata exceções do processador.
+- Testado só no QEMU, em um processador emulado. Nunca rodou em máquina real.
+- O kernel continua no mapa dos processos, embora inacessível. Em processador vulnerável a Meltdown, isso não basta.
+- Os endereços dos programas são fixos, sem sorteio (ASLR).
+- Só um núcleo de processador é usado, e há 4 MiB para todos os processos.
+- Cada processo pode gastar cerca de 200 ms de processador na vida inteira, o que serve à demonstração, mas não a programas de verdade.
+- Delegação, revogação e tokens existem no núcleo, mas ainda não são chamadas disponíveis aos programas.
+- Sem SMEP, SMAP ou UMIP no processador, o sistema avisa no diário e continua.
 - A aleatoriedade vem só do RDRAND. Sem ele, o cofre se recusa a criar tokens.
 - O boot não é assinado.
 - Rust não evita erro de lógica, `unsafe` incorreto no kernel, DMA nem Spectre.
@@ -87,7 +112,7 @@ A assinatura "Powered by Mariana BS" aparece na tela de boot.
 
 1. Núcleo de segurança (**pronto**)
 2. Boot UEFI e tela (**pronto**)
-3. Exceções, isolamento de memória e processos
+3. Exceções, isolamento de memória e processos (**pronto**)
 4. Miragem completa, com demonstração de ataque
 5. Disco cifrado, cofre persistente e entrada com chave física
 6. Rede e VPN

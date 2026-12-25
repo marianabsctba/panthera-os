@@ -6,7 +6,7 @@
 
 Sistema operacional experimental, escrito do zero em Rust, em que quem invade não leva nada. Não usa código do Linux nem segue o modelo do Unix.
 
-> **Estado atual:** o sistema dá boot por UEFI no QEMU, dispensa o firmware e ataca o próprio núcleo de segurança a cada partida. Ainda não há processos nem isolamento de memória, então ele não protege nada de verdade. O que está planejado aparece como planejado em [docs/ARQUITETURA.md](docs/ARQUITETURA.md).
+> **Estado atual:** o sistema dá boot por UEFI no QEMU, isola a memória e roda programas em modo usuário. A cada partida, 17 programas invasores atacam o kernel ao mesmo tempo que 2 programas honestos trabalham. É um protótipo de pesquisa, testado só no QEMU: não use para proteger dados reais. O que está planejado aparece como planejado em [docs/ARQUITETURA.md](docs/ARQUITETURA.md).
 
 ## A ideia
 
@@ -16,6 +16,18 @@ Sistema operacional experimental, escrito do zero em Rust, em que quem invade n�
 4. **Invasor cai na miragem.** Ao tocar numa isca, o processo perde todo poder real e passa a receber respostas falsas.
 
 ## O que já funciona
+
+### Kernel
+
+| Peça | O que garante |
+|---|---|
+| Memória | Cada processo só enxerga a própria; nenhuma página é gravável e executável ao mesmo tempo |
+| Exceções | Erro de um programa encerra só aquele programa; erro do kernel para tudo com aviso |
+| Relógio | Programa em laço infinito perde a vez e, depois, o processo |
+| Chamadas | O kernel nunca usa um ponteiro de programa sem conferir, e toda recusa tem a mesma resposta |
+| Limpeza | A memória é apagada antes de trocar de dono |
+
+### Núcleo de segurança
 
 O crate `nucleo` toma as decisões de segurança. É `no_std`, não tem dependências e proíbe `unsafe`.
 
@@ -40,13 +52,15 @@ Precisa de Windows, Rust com o alvo `x86_64-unknown-uefi` e QEMU em `C:\Program 
 
 Para rodar sem janela e salvar a tela: `.\rodar.ps1 -Foto tela.png`. O script termina com erro se o boot falhar.
 
+Para quebrar o kernel de propósito e ver as proteções dele: `.\rodar.ps1 -Foto tela.png -Falha pilha` (ou `codigo`, `dados`, `nulo`). Nesse caso, o esperado é o script terminar com erro e mostrar o pânico.
+
 ## Testar
 
 ```powershell
 cargo test
 ```
 
-Cada teste em `nucleo/tests/ataques.rs` é um ataque que precisa fracassar.
+Cada teste em `nucleo/tests/ataques.rs` é um ataque que precisa fracassar. Os ataques de verdade, contra o kernel rodando, estão em `programas/src/bin/invasor.rs`.
 
 ## Limites
 
