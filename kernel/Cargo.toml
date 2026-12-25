@@ -1,0 +1,21 @@
+[package]
+name = "kernel"
+version = "0.1.0"
+edition = "2021"
+description = "Kernel do Panthera OS, iniciado direto por UEFI"
+publish = false
+
+[[bin]]
+name = "panthera"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+nucleo = { path = "../nucleo" }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"

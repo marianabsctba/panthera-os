@@ -1,6 +1,11 @@
 [workspace]
-members = ["nucleo"]
+members = ["nucleo", "kernel"]
+# O kernel só compila para UEFI; `cargo test` cuida do núcleo.
+default-members = ["nucleo"]
 resolver = "2"
+
+[profile.dev]
+panic = "abort"
 
 [profile.release]
 overflow-checks = true
