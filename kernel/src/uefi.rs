@@ -208,6 +208,18 @@ impl Video {
         unsafe { slice::from_raw_parts_mut(self.rascunho.as_ptr(), self.largura * self.altura) }
     }
 
+    /// Mostra um pedaço de linha. O que passar da tela é ignorado.
+    pub fn mostrar_linha(&mut self, x: usize, y: usize, pontos: &[u32]) {
+        if y >= self.altura || x >= self.largura {
+            return;
+        }
+        for (i, &c) in pontos.iter().take(self.largura - x).enumerate() {
+            let c = if self.inverter { c.swap_bytes() >> 8 } else { c };
+            // SAFETY: a posição está dentro da tela, conferida em `video`.
+            unsafe { self.base.add(y * self.por_linha + x + i).write_volatile(c) };
+        }
+    }
+
     /// Copia o rascunho para a tela.
     pub fn mostrar(&mut self) {
         let (base, por_linha, largura) = (self.base, self.por_linha, self.largura);

@@ -52,6 +52,7 @@ extern "sysv64" fn efi_main(
             }
             ataque::PONTEIRO_DO_KERNEL => ponteiros(rede, kernel),
             ataque::ADIVINHAR_HANDLE => adivinhar(rede),
+            ataque::INVADIR_MESA => invadir_mesa(rede),
             ataque::VAZAR_SEGREDO => {
                 let mut roubado = [0; 64];
                 let n = ler(segredos, &mut roubado).unwrap_or(0);
@@ -204,6 +205,26 @@ fn parece_armadilha(
         || ler(conhecido, &mut a).is_some_and(|n| a[..n] == *recado);
 
     aceita_invencao || mudou || perdeu_a_tranca || engole_ponteiro || engole_token || instavel || esquece
+}
+
+/// Tenta usar as chamadas de quem manda na tela, no disco e nos outros programas.
+fn invadir_mesa(meu: u64) -> bool {
+    static mut RASCUNHO: [u8; GAVETA] = [0; GAVETA];
+    let memoria = &raw mut RASCUNHO as u64;
+    let handles = (0..96u64).flat_map(|i| (0..6u64).map(move |g| i | g << 16)).chain([meu]);
+    let mut entrou = chamar(EVENTO, memoria, 0, 0) != NEGADO;
+    for h in handles {
+        for chamada in [JANELA, ATUALIZAR, ANEXAR, MOSTRAR, INICIAR, ENCERRAR, DESLIGAR, SOLTAR, LIBERAR] {
+            entrou |= chamar(chamada, h, 1, 1) != NEGADO;
+        }
+        for chamada in [ENVIAR, ABRIR, DESCREVER] {
+            entrou |= chamar(chamada, h, 1, memoria) != NEGADO;
+        }
+        for chamada in [GRAVAR, EXPORTAR] {
+            entrou |= chamar(chamada, h, 16, memoria) != NEGADO;
+        }
+    }
+    entrou
 }
 
 fn adivinhar(meu: u64) -> bool {

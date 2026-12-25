@@ -5,9 +5,12 @@
 mod cenario;
 mod cpu;
 mod descritores;
+mod disco;
+mod entrada;
 mod humor;
 mod imagem;
 mod memoria;
+mod mesa;
 mod processo;
 mod provas;
 mod relogio;
@@ -19,15 +22,21 @@ use core::cell::UnsafeCell;
 use core::fmt::Write;
 use core::panic::PanicInfo;
 
+use cpu::EntropiaCpu;
+use disco::Ide;
+use entrada::Entrada;
+use gaveta::{Falha, Gavetas};
 use memoria::{Mapa, Permissao, Quadros};
 use processo::Sistema;
 use relogio::Relogio;
-use serial::Serial;
+use serial::{Passagem, Serial};
+use teclado::Leiaute;
 use tela::Tela;
 use uefi::{Regiao, Video};
 
 const QUADROS_DE_BRILHO: usize = 48;
-const SEGUNDOS_DE_RELATORIO: usize = 6;
+/// Tempo para ler o relatório antes de a área de trabalho abrir.
+const SEGUNDOS_DE_RELATORIO: usize = 2;
 
 /// O que o firmware entrega ao kernel, guardado enquanto a pilha muda.
 struct Partida(UnsafeCell<Option<(Video, Regiao)>>);
@@ -101,38 +110,44 @@ extern "sysv64" fn principal() -> ! {
         provocar(falha);
     }
 
-    let mut iludido = None;
     match cenario::executar(&mut sistema) {
         Ok(r) => {
-            iludido = r.miragem.then_some(r.iludido);
             ok.linha(r.memoria, "Memória: cada um no seu quadrado", "O isolamento de memória falhou");
             ok.linha(r.honestos, "Honestos: trabalharam em paz no meio do caos", "Um programa honesto foi afetado");
-            ok.linha(r.invasores, "Invasores: 18 entraram, nenhum levou nada", "Um invasor não foi contido");
+            ok.linha(r.invasores, "Invasores: 19 entraram, nenhum levou nada", "Um invasor não foi contido");
             ok.linha(r.miragem, "Miragem: dois deles ainda acham que venceram", "A miragem não funcionou");
         }
         Err(motivo) => ok.linha(false, "", motivo),
     }
-    let _ = writeln!(Serial, "{}", if ok.tudo_certo { "BOOT: OK" } else { "BOOT: FALHOU" });
+    let tudo_certo = ok.tudo_certo;
+    let _ = writeln!(Serial, "{}", if tudo_certo { "BOOT: OK" } else { "BOOT: FALHOU" });
 
-    if let Some(m) = iludido.and_then(|p| sistema.miragem(p)) {
-        // Tempo para ler o relatório antes da demonstração.
-        for _ in 0..SEGUNDOS_DE_RELATORIO * 100 {
-            relogio::esperar_10_ms();
-        }
-        let mut rodape = cenario::Frase::<96>::nova();
-        let _ = write!(rodape, "Saldo real: 0 segredos. Senha falsa rastreável: {}", m.marca());
-        let linhas = cenario::dois_lados(m.dossie());
-        let (largura, altura) = video.tamanho();
-        Tela::nova(video.quadro(), largura, altura)
-            .dois_lados(linhas.iter().map(|(pensou, real)| (pensou.texto(), *real)), rodape.texto());
-        video.mostrar();
-        let _ = writeln!(Serial, "MIRAGEM: na tela");
+    if !tudo_certo {
+        // Usar o sistema com uma proteção quebrada seria pior do que não usar.
+        cpu::parar();
     }
-    cpu::parar()
+
+    let (passagem, chave, leiaute) = match Passagem::abrir() {
+        Some((p, a)) => (Some(p), Some(a.chave), a.leiaute),
+        None => (None, None, Leiaute::Abnt2),
+    };
+    let entrada = Entrada::nova(leiaute, video.tamanho());
+    let disco = Ide::procurar();
+    let achou = |a| if a { "sim" } else { "não" };
+    let _ = writeln!(Serial, "passagem: {}, disco: {}", achou(passagem.is_some()), achou(disco.is_some()));
+    let gavetas = match (chave, disco) {
+        (Some(chave), Some(disco)) => Gavetas::abrir(disco, &chave, &mut EntropiaCpu::nova()),
+        _ => Err(Falha::Disco),
+    };
+    for _ in 0..SEGUNDOS_DE_RELATORIO * 100 {
+        relogio::esperar_10_ms();
+    }
+    let erro = sistema.abrir_mesa(video, entrada, gavetas, passagem);
+    panic!("a área de trabalho não abriu: {erro:?}")
 }
 
 // O texto da tela cita este número.
-const _: () = assert!(cenario::INVASORES == 18);
+const _: () = assert!(cenario::INVASORES == 19);
 
 /// Troca as tabelas do firmware pelas do kernel e liga as proteções do processador.
 fn isolar(video: &Video, reserva: Regiao) -> Sistema {

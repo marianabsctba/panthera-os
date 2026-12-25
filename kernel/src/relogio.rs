@@ -93,6 +93,28 @@ impl Relogio {
     }
 }
 
+/// Hora e minuto do relógio da máquina, que o QEMU mantém no horário local.
+pub fn hora() -> Option<(u32, u32)> {
+    fn registro(n: u8) -> u8 {
+        // SAFETY: as portas do relógio de tempo real são usadas só aqui. O bit 7 mantém as
+        // interrupções não mascaráveis desligadas durante a leitura.
+        unsafe {
+            escrever_porta(0x70, 0x80 | n);
+            ler_porta(0x71)
+        }
+    }
+    let atualizando = registro(0x0A) & 0x80 != 0;
+    let (hora, minuto, formato) = (registro(4), registro(2), registro(0x0B));
+    let valor = |v: u8| if formato & 4 != 0 { v } else { (v >> 4) * 10 + (v & 15) } as u32;
+    let tarde = formato & 2 == 0 && hora & 0x80 != 0;
+    let mut h = valor(hora & 0x7F);
+    if formato & 2 == 0 {
+        h = h % 12 + if tarde { 12 } else { 0 };
+    }
+    let m = valor(minuto);
+    (!atualizando && h < 24 && m < 60).then_some((h, m))
+}
+
 /// Espera pelo canal 2 do temporizador antigo (PIT), de frequência conhecida.
 pub fn esperar_10_ms() -> bool {
     const CONTAGEM: u16 = 11_932;

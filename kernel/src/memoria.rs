@@ -12,11 +12,13 @@ const FAIXA_USUARIO: usize = 200;
 pub const INICIO_USUARIO: u64 = (FAIXA_USUARIO as u64) << 39;
 const FIM_USUARIO: u64 = INICIO_USUARIO + (1 << 39);
 
-pub const QUADROS: usize = 1024;
+pub const QUADROS: usize = 8192;
 
 const PRESENTE: u64 = 1;
 const ESCRITA: u64 = 1 << 1;
 const USUARIO: u64 = 1 << 2;
+/// Bit livre para o sistema: a página é de outro processo e não é liberada com este mapa.
+const EMPRESTADA: u64 = 1 << 9;
 const SEM_CACHE: u64 = 1 << 3 | 1 << 4;
 const SEM_EXECUCAO: u64 = 1 << 63;
 const ENDERECO: u64 = 0x000F_FFFF_FFFF_F000;
@@ -64,6 +66,8 @@ type Tabela = [u64; 512];
 pub struct Quadros {
     base: u64,
     usados: [bool; QUADROS],
+    /// Onde começar a procurar o próximo quadro livre.
+    proximo: usize,
 }
 
 impl Quadros {
@@ -71,13 +75,15 @@ impl Quadros {
     /// A região precisa ter `QUADROS` páginas, não ter outro dono e estar mapeada em identidade.
     pub unsafe fn novos(regiao: Regiao) -> Self {
         assert!(regiao.paginas >= QUADROS && (regiao.base as usize).is_multiple_of(PAGINA));
-        Self { base: regiao.base, usados: [false; QUADROS] }
+        Self { base: regiao.base, usados: [false; QUADROS], proximo: 0 }
     }
 
     /// Entrega um quadro zerado.
     fn alocar(&mut self) -> Result<u64, Falha> {
-        let i = self.usados.iter().position(|u| !u).ok_or(Falha::SemMemoria)?;
+        let ordem = (self.proximo..QUADROS).chain(0..self.proximo);
+        let i = ordem.into_iter().find(|i| !self.usados[*i]).ok_or(Falha::SemMemoria)?;
         self.usados[i] = true;
+        self.proximo = (i + 1) % QUADROS;
         let quadro = self.base + (i * PAGINA) as u64;
         // SAFETY: o quadro pertence à reserva e estava livre.
         unsafe { ptr::write_bytes(quadro as *mut u8, 0, PAGINA) };
@@ -236,10 +242,16 @@ impl Mapa {
         if !self.acessivel(inicio, destino.len(), false) {
             return false;
         }
-        for (i, byte) in destino.iter_mut().enumerate() {
-            let Some(fisico) = self.traduzir(inicio + i as u64, false) else { return false };
-            // SAFETY: `traduzir` devolve um byte de um quadro deste programa, que está parado.
-            *byte = unsafe { ptr::read(fisico as *const u8) };
+        let mut feitos = 0;
+        while feitos < destino.len() {
+            let endereco = inicio + feitos as u64;
+            let Some(fisico) = self.traduzir(endereco, false) else { return false };
+            let n = ate_o_fim_da_pagina(endereco).min(destino.len() - feitos);
+            let parte = &mut destino[feitos..feitos + n];
+            // SAFETY: `traduzir` devolve um byte de um quadro deste programa, que está parado, e
+            // `n` não passa da página.
+            unsafe { ptr::copy_nonoverlapping(fisico as *const u8, parte.as_mut_ptr(), n) };
+            feitos += n;
         }
         true
     }
@@ -249,12 +261,67 @@ impl Mapa {
         if !self.acessivel(inicio, dados.len(), true) {
             return false;
         }
-        for (i, byte) in dados.iter().enumerate() {
-            let Some(fisico) = self.traduzir(inicio + i as u64, true) else { return false };
+        let mut feitos = 0;
+        while feitos < dados.len() {
+            let endereco = inicio + feitos as u64;
+            let Some(fisico) = self.traduzir(endereco, true) else { return false };
+            let n = ate_o_fim_da_pagina(endereco).min(dados.len() - feitos);
             // SAFETY: idem, e a página é gravável pelo próprio programa.
-            unsafe { ptr::write(fisico as *mut u8, *byte) };
+            unsafe { ptr::copy_nonoverlapping(dados[feitos..].as_ptr(), fisico as *mut u8, n) };
+            feitos += n;
         }
         true
+    }
+
+    /// Mostra páginas de `dono` neste mapa, só para leitura. Continuam sendo dele.
+    pub fn emprestar(
+        &mut self,
+        quadros: &mut Quadros,
+        dono: &Mapa,
+        origem: u64,
+        destino: u64,
+        paginas: usize,
+    ) -> Result<(), Falha> {
+        for i in 0..paginas {
+            let passo = (i * PAGINA) as u64;
+            let quadro = dono.traduzir(origem + passo, true).ok_or(Falha::EnderecoInvalido)?;
+            let bits = Permissao::Leitura.bits() | USUARIO | EMPRESTADA;
+            self.mapear(quadros, destino + passo, quadro, bits, USUARIO)?;
+        }
+        Ok(())
+    }
+
+    /// Passa a ser dono de páginas emprestadas que `dono` vai deixar de ter.
+    pub fn herdar(&mut self, dono: &mut Mapa, origem: u64, destino: u64, paginas: usize) {
+        for i in 0..paginas {
+            let passo = (i * PAGINA) as u64;
+            let minha = self.folha(destino + passo).expect("página emprestada sumiu");
+            let dele = dono.folha(origem + passo).expect("página do dono sumiu");
+            assert!(*minha & EMPRESTADA != 0 && *minha & ENDERECO == *dele & ENDERECO, "herança trocada");
+            *minha &= !EMPRESTADA;
+            *dele = 0;
+        }
+    }
+
+    /// Apaga páginas próprias deste mapa.
+    pub fn descartar(&mut self, quadros: &mut Quadros, inicio: u64, paginas: usize) {
+        for i in 0..paginas {
+            if let Some(entrada) = self.folha(inicio + (i * PAGINA) as u64) {
+                liberar_ramo(core::mem::take(entrada), 0, quadros);
+            }
+        }
+    }
+
+    /// Entrada final de uma página mapeada na faixa de usuário.
+    fn folha(&mut self, endereco: u64) -> Option<&mut u64> {
+        self.traduzir(endereco, false)?;
+        let mut tabela = self.tabela_raiz();
+        for nivel in [3, 2, 1] {
+            // SAFETY: `traduzir` acabou de percorrer este caminho, e as tabelas da faixa de
+            // usuário são exclusivas deste mapa.
+            tabela = unsafe { &mut *((tabela[indice(endereco, nivel)] & ENDERECO) as *mut Tabela) };
+        }
+        Some(&mut tabela[indice(endereco, 0)])
     }
 
     /// Apaga toda a memória do processo. O mapa não pode estar em uso pelo processador.
@@ -266,7 +333,7 @@ impl Mapa {
 }
 
 fn liberar_ramo(entrada: u64, nivel: usize, quadros: &mut Quadros) {
-    if entrada & PRESENTE == 0 {
+    if entrada & PRESENTE == 0 || nivel == 0 && entrada & EMPRESTADA != 0 {
         return;
     }
     let quadro = entrada & ENDERECO;
@@ -276,6 +343,10 @@ fn liberar_ramo(entrada: u64, nivel: usize, quadros: &mut Quadros) {
         }
     }
     quadros.liberar(quadro);
+}
+
+fn ate_o_fim_da_pagina(endereco: u64) -> usize {
+    PAGINA - (endereco as usize & (PAGINA - 1))
 }
 
 fn indice(endereco: u64, nivel: usize) -> usize {

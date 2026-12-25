@@ -17,8 +17,29 @@ test = false
 name = "invasor"
 test = false
 
+[[bin]]
+name = "mesa"
+test = false
+
+[[bin]]
+name = "texto"
+test = false
+
+[[bin]]
+name = "planilha"
+test = false
+
+[[bin]]
+name = "calculadora"
+test = false
+
+[[bin]]
+name = "seguranca"
+test = false
+
 [dependencies]
 abi = { path = "../abi" }
+escritorio = { path = "../escritorio" }
 
 [lints.clippy]
 undocumented_unsafe_blocks = "deny"

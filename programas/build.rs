@@ -2,7 +2,15 @@
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     // Endereços distintos: o que é válido em um programa não existe no outro.
-    for (nome, base) in [("app", "0x640000400000"), ("invasor", "0x640000800000")] {
+    for (nome, base) in [
+        ("app", "0x640000400000"),
+        ("invasor", "0x640000800000"),
+        ("mesa", "0x640001000000"),
+        ("texto", "0x640003000000"),
+        ("planilha", "0x640004000000"),
+        ("calculadora", "0x640005000000"),
+        ("seguranca", "0x640006000000"),
+    ] {
         for arg in [&format!("/base:{base}"), "/dynamicbase:no", "/fixed"] {
             println!("cargo:rustc-link-arg-bin={nome}={arg}");
         }

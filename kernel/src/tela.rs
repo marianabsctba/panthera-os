@@ -102,26 +102,6 @@ impl<'a> Tela<'a> {
         self.texto(self.coluna(), self.y0 + 122, frase, TEXTO);
     }
 
-    /// Mostra o ataque dos dois lados: o que o invasor pensa e o que aconteceu.
-    pub fn dois_lados<'b>(&mut self, linhas: impl Iterator<Item = (&'b str, &'b str)>, rodape: &str) {
-        self.limpar();
-        self.marca(0);
-        let (esquerda, direita) = (self.x0, self.x0 + LARGURA_CENA / 2 + VAO);
-        self.texto(esquerda, self.y0 + 50, "Miragem ao vivo", TEXTO);
-        self.texto(esquerda, self.y0 + 150, "O QUE O INVASOR PENSA", ALERTA);
-        self.texto(direita, self.y0 + 150, "O QUE ACONTECEU", ROSA);
-        for x in 0..LARGURA_CENA {
-            self.pintar(esquerda + x, self.y0 + 186, metal(x, 0, 0), 255);
-        }
-        let mut y = self.y0 + 200;
-        for (pensou, aconteceu) in linhas {
-            self.texto(esquerda, y, pensou, SUAVE);
-            self.texto(direita, y, aconteceu, TEXTO);
-            y += 36;
-        }
-        self.texto(esquerda, self.y0 + ALTURA_CENA - 62, rodape, ROSA);
-    }
-
     fn limpar(&mut self) {
         for y in 0..self.altura {
             for x in 0..self.largura {

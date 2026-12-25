@@ -1,10 +1,8 @@
-﻿# Compila o Panthera OS e inicia no QEMU, sem rede.
-# -Foto CAMINHO.png: roda sem janela, salva a tela e termina com erro se o boot falhar.
+﻿# Testa o boot do Panthera OS no QEMU, sem janela. Para usar o sistema, veja o instalar.ps1.
+# -Foto CAMINHO.png: salva a tela e termina com erro se o boot falhar.
 # -Cpu MODELO: por exemplo "max,rdrand=off", para ver o boot sem gerador aleatório.
-# -Cena miragem: a foto espera a demonstração, que aparece depois do relatório.
 # -Falha codigo|dados|nulo|pilha: quebra o kernel de propósito, para testar as proteções dele.
-param([string]$Foto, [string]$Cpu = 'max', [ValidateSet('', 'codigo', 'dados', 'nulo', 'pilha')][string]$Falha = '',
-    [ValidateSet('boot', 'miragem')][string]$Cena = 'boot')
+param([Parameter(Mandatory)][string]$Foto, [string]$Cpu = 'max', [ValidateSet('', 'codigo', 'dados', 'nulo', 'pilha')][string]$Falha = '')
 $ErrorActionPreference = 'Stop'
 $qemu = 'C:\Program Files\qemu'
 $alvo = 'x86_64-unknown-uefi'
@@ -31,10 +29,6 @@ $argumentos = @(
     '-drive', "`"if=pflash,format=raw,readonly=on,file=$qemu\share\edk2-x86_64-code.fd`"",
     '-drive', "`"format=raw,file=fat:rw:$saida\esp`""
 )
-if (-not $Foto) {
-    & "$qemu\qemu-system-x86_64.exe" ($argumentos -replace '"', '') -serial stdio
-    return
-}
 
 $diario = "$saida\serial.log"
 
@@ -56,7 +50,7 @@ $maquina = [Diagnostics.Process]::Start($inicio)
 # O monitor ecoa cada tecla; sem ninguém lendo, o buffer enche e o QEMU trava.
 $eco = $maquina.StandardOutput.ReadToEndAsync()
 try {
-    $esperado = if ($Cena -eq 'miragem') { 'MIRAGEM: |FALHOU|ERRO|PÂNICO' } else { 'BOOT: |ERRO|PÂNICO' }
+    $esperado = 'BOOT: |ERRO|PÂNICO'
     $limite = (Get-Date).AddSeconds(50)
     do {
         Start-Sleep -Milliseconds 300
@@ -77,5 +71,4 @@ try {
 }
 $texto
 if ($texto -notmatch 'BOOT: OK') { throw 'O boot não terminou com sucesso.' }
-if ($Cena -eq 'miragem' -and $texto -cnotmatch 'MIRAGEM: ') { throw 'A demonstração não apareceu.' }
 if (-not (Test-Path $Foto)) { throw 'A foto da tela não foi salva.' }

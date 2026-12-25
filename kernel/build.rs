@@ -12,7 +12,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=PANTHERA_FALHA");
 
     let mut codigo = String::new();
-    for nome in ["app", "invasor"] {
+    for nome in ["app", "invasor", "mesa", "texto", "planilha", "calculadora", "seguranca"] {
         let caminho = binarios.join(nome).with_extension("efi");
         println!("cargo:rerun-if-changed={}", caminho.display());
         let pe = fs::read(&caminho).unwrap_or_else(|e| {

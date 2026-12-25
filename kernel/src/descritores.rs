@@ -95,7 +95,7 @@ impl<const N: usize> Pilha<N> {
     }
 }
 
-static PILHA: Pilha<{ 100 * PAGINA }> = Pilha::nova();
+static PILHA: Pilha<{ 200 * PAGINA }> = Pilha::nova();
 /// Usada nas falhas graves, inclusive quando a pilha principal estoura.
 static PILHA_DE_EMERGENCIA: Pilha<{ 9 * PAGINA }> = Pilha::nova();
 
@@ -172,7 +172,7 @@ global_asm!(
     "cmp rax, 8", "je 3f",
     "cmp rax, 18", "je 3f",
     "test byte ptr [rsp + 18*8], 3",
-    "jz 3f",
+    "jz 4f",
     // Veio de um programa: guarda o contexto e retorna de `pantera_entrar`.
     "mov rsi, rsp",
     "mov rdi, [rsp + 22*8]",
@@ -182,6 +182,13 @@ global_asm!(
     "pop rdi",
     "pop r15", "pop r14", "pop r13", "pop r12", "pop rbp", "pop rbx",
     "ret",
+    // O kernel só aceita interrupções enquanto dorme: o relógio o acorda onde parou.
+    "4: cmp rax, 32", "je 5f",
+    "cmp rax, 255", "jne 3f",
+    "5: pop rax", "pop rbx", "pop rcx", "pop rdx", "pop rsi", "pop rdi", "pop rbp",
+    "pop r8", "pop r9", "pop r10", "pop r11", "pop r12", "pop r13", "pop r14", "pop r15",
+    "add rsp, 16",
+    "iretq",
     "3: mov rdi, rsp",
     "and rsp, -16",
     "call {falha}",

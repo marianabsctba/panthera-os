@@ -6,20 +6,21 @@ use nucleo::{
     Acesso, Direitos, Entropia, Erro, Handle, Monitor, Objeto, Processo, Rotulo, Token,
 };
 
-use crate::cpu::endereco_da_falha;
+use crate::cpu::{dormir, endereco_da_falha};
 use crate::descritores::{entrar, Contexto, VETOR_ESPURIO, VETOR_RELOGIO};
 use crate::memoria::{Falha, Mapa, Permissao, Quadros, INICIO_USUARIO, PAGINA};
+use crate::mesa::Mesa;
 use crate::relogio::Relogio;
 use crate::serial::Serial;
 
 pub const MAX_PROCESSOS: usize = 24;
-pub const MAX_OBJETOS: usize = 10;
+pub const MAX_OBJETOS: usize = 16;
 /// Mundos falsos por boot. Se acabarem, quem morder uma isca é encerrado.
 const MAX_MIRAGENS: usize = 4;
-/// Pulsos do relógio que um processo pode gastar na vida: cerca de 200 ms.
+/// Pulsos do relógio que um processo de prova pode gastar na vida: cerca de 200 ms.
 const ORCAMENTO: u32 = 40;
 const TOPO_DA_PILHA: u64 = INICIO_USUARIO + 0x4000_0000;
-const PAGINAS_DE_PILHA: usize = 4;
+const PAGINAS_DE_PILHA: usize = 16;
 
 pub struct Segmento {
     pub endereco: u64,
@@ -41,6 +42,8 @@ pub enum Fim {
     Excecao { vetor: u64, erro: u64, endereco: u64 },
     TempoEsgotado,
     ContextoImpossivel,
+    /// A pessoa ou a área de trabalho mandou fechar.
+    Encerrado,
     /// Mordeu a isca, mas não havia como montar um mundo falso para ele.
     SemMiragem,
 }
@@ -51,22 +54,91 @@ pub struct Desfecho {
     pub miragem: bool,
 }
 
-struct EmExecucao {
-    id: Processo,
-    mapa: Mapa,
-    contexto: Contexto,
+/// O que um processo é para o kernel.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Papel {
+    /// Programa das provas, com tempo de vida curto.
+    Prova,
+    /// Invasor, com o número do ataque e tempo de vida curto.
+    Invasor(u64),
+    /// Área de trabalho.
+    Mesa,
+    /// Programa com janela, pelo número em `abi::programa`.
+    Aplicativo(u64),
+}
+
+/// O que um processo parado está esperando.
+#[derive(Clone, Copy)]
+pub enum Espera {
+    Nada,
+    Evento { destino: u64, prazo: u64 },
+    /// Resposta da pessoa a um pedido de exportação.
+    Exportacao { tipo: u64, origem: u64, tamanho: usize },
+}
+
+pub struct EmExecucao {
+    pub id: Processo,
+    pub mapa: Mapa,
+    pub contexto: Contexto,
+    pub papel: Papel,
+    pub espera: Espera,
+    pub fila: Fila,
+    /// Largura e altura da janela aberta.
+    pub janela: Option<(u32, u32)>,
+    /// Encerrar na próxima vez.
+    pub condenado: bool,
     pulsos: u32,
 }
 
+const FILA: usize = 64;
+/// Lugares que a digitação não pode ocupar, para os avisos do sistema sempre caberem.
+const RESERVA: usize = 48;
+
+/// Eventos que um processo ainda não buscou.
+pub struct Fila {
+    eventos: [[u32; 4]; FILA],
+    quantos: usize,
+}
+
+impl Fila {
+    const VAZIA: Self = Self { eventos: [[0; 4]; FILA], quantos: 0 };
+
+    /// Entra na fila ou se junta a um evento igual. Digitação em excesso é perdida.
+    pub fn por(&mut self, novo: [u32; 4]) {
+        use abi::evento::*;
+        let comum = matches!(novo[0], PONTEIRO | TECLA | RODA | CLIQUE);
+        if let Some(ultimo) = self.quantos.checked_sub(1).map(|i| &mut self.eventos[i]) {
+            // Movimento seguido de movimento: só a última posição importa.
+            if novo[0] == PONTEIRO && ultimo[0] == PONTEIRO && ultimo[3] == novo[3] {
+                *ultimo = novo;
+                return;
+            }
+        }
+        let repetido = !comum && self.eventos[..self.quantos].contains(&novo);
+        if repetido || self.quantos == FILA || comum && self.quantos >= RESERVA {
+            return;
+        }
+        self.eventos[self.quantos] = novo;
+        self.quantos += 1;
+    }
+
+    fn tirar(&mut self) -> Option<[u32; 4]> {
+        self.quantos = self.quantos.checked_sub(1)?;
+        let primeiro = self.eventos[0];
+        self.eventos.copy_within(1.., 0);
+        Some(primeiro)
+    }
+}
+
 /// O que fazer com um processo depois de uma chamada.
-enum Rumo {
+pub enum Rumo {
     Continuar,
     PassarAVez,
     Encerrar(Fim),
 }
 
 /// Por que uma chamada não foi atendida.
-enum Recusa {
+pub enum Recusa {
     Negado,
     /// O processo não pode continuar.
     Fatal(Fim),
@@ -103,17 +175,21 @@ pub const CONSOLE: Objeto = Objeto(0);
 
 pub struct Sistema {
     mapa: Mapa,
-    quadros: Quadros,
+    pub quadros: Quadros,
     relogio: Relogio,
-    monitor: Monitor<MAX_PROCESSOS, MAX_OBJETOS, 64, 8>,
-    processos: [Option<EmExecucao>; MAX_PROCESSOS],
+    monitor: Monitor<MAX_PROCESSOS, MAX_OBJETOS, 96, 8>,
+    pub processos: [Option<EmExecucao>; MAX_PROCESSOS],
+    /// Existe depois que a área de trabalho abre.
+    pub mesa: Option<Mesa>,
+    /// A história de quem caiu na miragem por último.
+    pub passeio: Option<crate::cenario::Passeio>,
     desfechos: [Option<Desfecho>; MAX_PROCESSOS],
     conteudos: [Conteudo; MAX_OBJETOS],
     /// O que cada processo já viu de cada objeto, para a miragem não se contradizer.
     vistos: [[Option<Visto>; MAX_OBJETOS]; MAX_PROCESSOS],
     miragens: [Option<(Processo, Miragem)>; MAX_MIRAGENS],
     semente: u64,
-    pulsos: u64,
+    pub pulsos: u64,
 }
 
 impl Sistema {
@@ -125,6 +201,8 @@ impl Sistema {
             relogio,
             monitor: Monitor::novo(),
             processos: [const { None }; MAX_PROCESSOS],
+            mesa: None,
+            passeio: None,
             desfechos: [None; MAX_PROCESSOS],
             conteudos: [VAZIO; MAX_OBJETOS],
             vistos: [[None; MAX_OBJETOS]; MAX_PROCESSOS],
@@ -202,12 +280,63 @@ impl Sistema {
         self.monitor.criar_processo(p)
     }
 
+    /// Prepara um número de processo livre, sem nada de quem o usou antes.
+    pub fn novo_processo(&mut self) -> Result<Processo, Erro> {
+        // O núcleo sabe também de quem está com a vez, que agora não está na lista.
+        let em_uso = |i: &usize| self.monitor.rotulo(Processo(*i as u16)).is_ok() || self.mesa.as_ref().is_some_and(|m| m.tem_anexo(*i));
+        let i = (1..MAX_PROCESSOS).find(|i| !em_uso(i)).ok_or(Erro::SemEspaco)?;
+        let p = Processo(i as u16);
+        self.registrar(p)?;
+        self.vistos[i] = [None; MAX_OBJETOS];
+        self.desfechos[i] = None;
+        for vaga in &mut self.miragens {
+            if vaga.as_ref().is_some_and(|(dono, _)| *dono == p) {
+                *vaga = None;
+            }
+        }
+        Ok(p)
+    }
+
+    /// Esquece as miragens de quem já terminou, para sempre haver vaga para a próxima.
+    pub fn esquecer_miragens(&mut self) {
+        let processos = &self.processos;
+        for vaga in &mut self.miragens {
+            if vaga.as_ref().is_some_and(|(dono, _)| processos[dono.0 as usize].is_none()) {
+                *vaga = None;
+            }
+        }
+    }
+
+    /// Desfaz um registro que não chegou a rodar.
+    pub fn desistir(&mut self, p: Processo) {
+        self.monitor.encerrar_processo(p);
+    }
+
+    /// Esvazia um objeto e zera a contagem de escritas.
+    pub fn reiniciar_objeto(&mut self, o: Objeto) {
+        let c = &mut self.conteudos[o.0 as usize];
+        (c.dados, c.tamanho, c.escritas) = ([0; abi::MENSAGEM], 0, 0);
+    }
+
+    /// Exige que o handle seja de `objeto` e que o núcleo permita escrever nele agora.
+    pub fn autorizar(&mut self, p: Processo, h: u64, objeto: Objeto) -> Result<(), Recusa> {
+        let h = handle(h)?;
+        // Conferir antes o objeto evita marcar o processo por engano, ou morder uma isca.
+        if !self.monitor.capacidades(p).any(|(meu, o, _)| meu == h && o == objeto) {
+            return Err(Recusa::Negado);
+        }
+        match self.monitor.escrever(p, h)? {
+            Acesso::Real(o) if o == objeto => Ok(()),
+            _ => Err(Recusa::Negado),
+        }
+    }
+
     pub fn conceder(&mut self, p: Processo, o: Objeto, d: Direitos) -> Result<u64, Erro> {
         self.monitor.conceder(p, o, d).map(Handle::bits)
     }
 
     /// Monta a memória do programa e o deixa pronto para rodar.
-    pub fn carregar(&mut self, p: Processo, programa: &Programa, argumentos: [u64; 6]) -> Result<(), Falha> {
+    pub fn carregar(&mut self, p: Processo, papel: Papel, programa: &Programa, argumentos: [u64; 6]) -> Result<(), Falha> {
         let mut mapa = Mapa::de_processo(&self.mapa, &mut self.quadros)?;
         if let Err(e) = preencher(&mut mapa, &mut self.quadros, programa) {
             mapa.destruir(&mut self.quadros);
@@ -217,7 +346,17 @@ impl Sistema {
         let contexto = Contexto::novo(programa.entrada, TOPO_DA_PILHA - 8, argumentos);
         let vaga = &mut self.processos[p.0 as usize];
         assert!(vaga.is_none(), "processo carregado duas vezes");
-        *vaga = Some(EmExecucao { id: p, mapa, contexto, pulsos: 0 });
+        *vaga = Some(EmExecucao {
+            id: p,
+            mapa,
+            contexto,
+            papel,
+            espera: Espera::Nada,
+            fila: Fila::VAZIA,
+            janela: None,
+            condenado: false,
+            pulsos: 0,
+        });
         Ok(())
     }
 
@@ -234,10 +373,39 @@ impl Sistema {
         }
     }
 
-    fn encerrar(&mut self, p: EmExecucao, fim: Fim) {
+    /// Dá a vez a cada processo que tem o que fazer e dorme se não houver nenhum.
+    pub fn rodada(&mut self) {
+        let mut alguem = false;
+        for i in 0..MAX_PROCESSOS {
+            let Some(mut p) = self.processos[i].take() else { continue };
+            if p.condenado {
+                self.encerrar(p, Fim::Encerrado);
+                continue;
+            }
+            if !acordar(&mut p, self.pulsos) {
+                self.processos[i] = Some(p);
+                continue;
+            }
+            alguem = true;
+            match self.dar_a_vez(&mut p) {
+                None => self.processos[i] = Some(p),
+                Some(fim) => self.encerrar(p, fim),
+            }
+        }
+        if !alguem {
+            dormir();
+            self.relogio.confirmar();
+            self.pulsos += 1;
+        }
+    }
+
+    fn encerrar(&mut self, mut p: EmExecucao, fim: Fim) {
         let miragem = self.monitor.na_miragem(p.id);
         self.monitor.encerrar_processo(p.id);
         self.desfechos[p.id.0 as usize] = Some(Desfecho { fim, miragem });
+        if self.mesa.is_some() {
+            self.despedir(&mut p, fim);
+        }
         p.mapa.destruir(&mut self.quadros);
     }
 
@@ -253,7 +421,8 @@ impl Sistema {
                 self.relogio.confirmar();
                 self.pulsos += 1;
                 p.pulsos += 1;
-                return (p.pulsos >= ORCAMENTO).then_some(Fim::TempoEsgotado);
+                let de_prova = matches!(p.papel, Papel::Prova | Papel::Invasor(_));
+                return (de_prova && p.pulsos >= ORCAMENTO).then_some(Fim::TempoEsgotado);
             } else if vetor == abi::VETOR as u64 {
                 match self.atender(p) {
                     Rumo::Continuar => {}
@@ -281,7 +450,11 @@ impl Sistema {
             abi::ESCREVER => self.chamada_escrever(p, a, b, c),
             abi::LISTAR => self.chamada_listar(p, a, b, c),
             abi::USAR_TOKEN => self.chamada_token(p, a, b, c),
-            _ => Err(Recusa::Negado),
+            _ => match self.chamada_da_mesa(p, numero, [a, b, c]) {
+                Ok(Rumo::Continuar) => return Rumo::Continuar,
+                Ok(rumo) => return rumo,
+                Err(recusa) => Err(recusa),
+            },
         };
         p.contexto.rax = match resposta {
             Ok(n) => n as u64,
@@ -437,6 +610,26 @@ impl Sistema {
         v.dados[..dados.len()].copy_from_slice(dados);
         *vaga = Some(v);
     }
+}
+
+/// Vê se o que o processo esperava chegou. Só então ele volta a rodar.
+fn acordar(p: &mut EmExecucao, agora: u64) -> bool {
+    let Espera::Evento { destino, prazo } = p.espera else {
+        return matches!(p.espera, Espera::Nada);
+    };
+    p.contexto.rax = if let Some(e) = p.fila.tirar() {
+        let mut bytes = [0; 16];
+        for (vaga, n) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(e) {
+            *vaga = n.to_le_bytes();
+        }
+        if p.mapa.copiar_para(destino, &bytes) { 1 } else { abi::NEGADO }
+    } else if agora >= prazo {
+        0
+    } else {
+        return false;
+    };
+    p.espera = Espera::Nada;
+    true
 }
 
 type Retrato = [Option<(Handle, Objeto, Direitos)>; ITENS];

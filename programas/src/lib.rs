@@ -1,7 +1,12 @@
 //! Chamadas ao kernel para os programas em modo usuário.
 #![no_std]
 
+pub mod desenho;
+pub mod janela;
+
 use core::arch::asm;
+use core::cell::UnsafeCell;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 pub use abi::*;
 
@@ -44,6 +49,30 @@ pub fn escrever(handle: u64, dados: &[u8]) -> Option<usize> {
 /// Entrega um segredo do cofre ao objeto do handle, sem vê-lo. `false` se o kernel negar.
 pub fn usar_token(destino: u64, token: u128) -> bool {
     chamar(USAR_TOKEN, destino, token as u64, (token >> 64) as u64) != NEGADO
+}
+
+/// Dado global grande demais para a pilha, com um único dono.
+pub struct Unico<T> {
+    dado: UnsafeCell<T>,
+    tomado: AtomicBool,
+}
+
+// SAFETY: `tomar` entrega o dado uma vez só.
+unsafe impl<T> Sync for Unico<T> {}
+
+impl<T> Unico<T> {
+    /// Guarda o valor inicial.
+    pub const fn novo(dado: T) -> Self {
+        Self { dado: UnsafeCell::new(dado), tomado: AtomicBool::new(false) }
+    }
+
+    /// Entrega o dado ao dono. Só funciona uma vez.
+    #[allow(clippy::mut_from_ref)] // a troca atômica garante um dono só
+    pub fn tomar(&'static self) -> &'static mut T {
+        assert!(!self.tomado.swap(true, Ordering::SeqCst));
+        // SAFETY: a troca acima garante que não existe outra referência.
+        unsafe { &mut *self.dado.get() }
+    }
 }
 
 /// Um acesso do próprio processo.

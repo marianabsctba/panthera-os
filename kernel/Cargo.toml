@@ -13,8 +13,10 @@ bench = false
 
 [dependencies]
 abi = { path = "../abi" }
+gaveta = { path = "../gaveta" }
 miragem = { path = "../miragem" }
 nucleo = { path = "../nucleo" }
+teclado = { path = "../teclado" }
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

@@ -12,6 +12,19 @@ pub fn parar() -> ! {
     }
 }
 
+/// Dorme até a próxima interrupção, a única hora em que o kernel as aceita.
+pub fn dormir() {
+    // SAFETY: a entrada das interrupções devolve o controle aqui com os registradores intactos.
+    unsafe { asm!("sti", "hlt", "cli") };
+}
+
+/// Desliga a máquina, se ela for a máquina virtual para a qual o sistema foi feito.
+pub fn desligar() -> ! {
+    // SAFETY: registro de energia (PM1a_CNT) da placa q35, configurado pelo firmware em 0x600.
+    unsafe { asm!("out dx, ax", in("dx") 0x604u16, in("ax") 0x2000u16, options(nomem, nostack)) };
+    parar()
+}
+
 /// Escreve um byte em uma porta de E/S.
 ///
 /// # Safety
