@@ -1,0 +1,10 @@
+[package]
+name = "nucleo"
+version = "0.1.0"
+edition = "2021"
+description = "Núcleo de segurança do Panthera OS: capabilities, rótulos, cofre e miragem"
+publish = false
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"
