@@ -6,7 +6,7 @@
 
 Sistema operacional experimental, escrito do zero em Rust, em que quem invade não leva nada. Não usa código do Linux nem segue o modelo do Unix.
 
-> **Estado atual:** o sistema dá boot por UEFI no QEMU, isola a memória e roda programas em modo usuário. A cada partida, 17 programas invasores atacam o kernel ao mesmo tempo que 2 programas honestos trabalham. É um protótipo de pesquisa, testado só no QEMU: não use para proteger dados reais. O que está planejado aparece como planejado em [docs/ARQUITETURA.md](docs/ARQUITETURA.md).
+> **Estado atual:** o sistema dá boot por UEFI no QEMU, isola a memória e roda programas em modo usuário. A cada partida, 18 programas invasores atacam o kernel ao mesmo tempo que 3 programas honestos trabalham. Dois dos invasores caem na miragem e saem achando que venceram. É um protótipo de pesquisa, testado só no QEMU: não use para proteger dados reais. O que está planejado aparece como planejado em [docs/ARQUITETURA.md](docs/ARQUITETURA.md).
 
 ## A ideia
 
@@ -27,6 +27,17 @@ Sistema operacional experimental, escrito do zero em Rust, em que quem invade n�
 | Chamadas | O kernel nunca usa um ponteiro de programa sem conferir, e toda recusa tem a mesma resposta |
 | Limpeza | A memória é apagada antes de trocar de dono |
 
+### Miragem
+
+![O ataque visto dos dois lados](docs/tela-miragem.png)
+
+| Peça | O que garante |
+|---|---|
+| Mundo próprio | Quem morde uma isca perde todo acesso real e continua em um mundo falso só dele |
+| Sem contradição | O que ele já leu não muda, o que escreve fica escrito, e handle inventado continua recusado |
+| Senhas rastreáveis | Toda senha falsa carrega um código exclusivo: se aparecer em outro lugar, sabe-se quem levou |
+| Dossiê | O kernel registra o passeio e só o mostra no diário |
+
 ### Núcleo de segurança
 
 O crate `nucleo` toma as decisões de segurança. É `no_std`, não tem dependências e proíbe `unsafe`.
@@ -36,7 +47,7 @@ O crate `nucleo` toma as decisões de segurança. É `no_std`, não tem dependê
 | Capabilities | Handle roubado não serve a outro processo; repasse nunca amplia direitos; revogar alcança todos os derivados |
 | Rótulos | Segredo não vai para destino público; dado da rede não altera objeto confiável |
 | Cofre | Token preso a dono, destino, número de usos e prazo; o segredo vai direto ao destino |
-| Miragem | Tocar numa isca destrói capabilities e tokens do processo antes da primeira resposta falsa |
+| Isca | Tocar nela destrói capabilities e tokens do processo antes da primeira resposta falsa |
 
 ### Bom humor de série
 
@@ -52,6 +63,8 @@ Precisa de Windows, Rust com o alvo `x86_64-unknown-uefi` e QEMU em `C:\Program 
 
 Para rodar sem janela e salvar a tela: `.\rodar.ps1 -Foto tela.png`. O script termina com erro se o boot falhar.
 
+Para fotografar a demonstração da miragem, que aparece depois do relatório: `.\rodar.ps1 -Foto tela.png -Cena miragem`.
+
 Para quebrar o kernel de propósito e ver as proteções dele: `.\rodar.ps1 -Foto tela.png -Falha pilha` (ou `codigo`, `dados`, `nulo`). Nesse caso, o esperado é o script terminar com erro e mostrar o pânico.
 
 ## Testar
@@ -60,7 +73,7 @@ Para quebrar o kernel de propósito e ver as proteções dele: `.\rodar.ps1 -Fot
 cargo test
 ```
 
-Cada teste em `nucleo/tests/ataques.rs` é um ataque que precisa fracassar. Os ataques de verdade, contra o kernel rodando, estão em `programas/src/bin/invasor.rs`.
+Cada teste em `nucleo/tests/ataques.rs` é um ataque que precisa fracassar, e cada teste em `miragem/tests/desconfiado.rs` tenta desmascarar o mundo falso. Os ataques de verdade, contra o kernel rodando, estão em `programas/src/bin/invasor.rs`.
 
 ## Limites
 

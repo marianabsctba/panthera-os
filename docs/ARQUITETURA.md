@@ -12,11 +12,11 @@ Fora do alcance por enquanto: firmware ou processador maliciosos, ataque físico
 
 | Alvo | O que o invasor encontra | Estado |
 |---|---|---|
-| Credencial usada por um app | Token aleatório, inútil para outro processo ou destino | pronto no núcleo |
+| Credencial usada por um app | Token aleatório, inútil para outro processo ou destino | pronto |
 | Arquivo de outro app | Nada: sem capability, não há como pedir | pronto |
 | Segredo lido por app legítimo invadido | O app pode ver, mas não consegue enviar para fora | pronto |
 | Memória do kernel ou de outro processo | Nada: a tentativa encerra o invasor | pronto |
-| Isca | Miragem e registro de auditoria | pronto, com uma única resposta falsa; mundo falso planejado |
+| Isca | Miragem e registro de auditoria | pronto |
 | Disco roubado | Dados cifrados com chave presa ao hardware | planejado |
 | Tráfego gravado hoje | Conteúdo protegido também contra computador quântico futuro | planejado |
 
@@ -36,8 +36,31 @@ Fora do alcance por enquanto: firmware ou processador maliciosos, ataque físico
 | `CEDER` | passa a vez |
 | `LER` | lê um objeto por meio de um handle |
 | `ESCREVER` | escreve em um objeto por meio de um handle |
+| `LISTAR` | mostra os acessos do próprio processo |
+| `USAR_TOKEN` | manda o cofre entregar um segredo ao objeto de destino |
 
 A conversa entre processos usa um objeto canal, que guarda uma mensagem por vez.
+
+## Miragem (pronto)
+
+Há dois jeitos de cair: ler um objeto isca ou usar um token plantado. Nos dois, na mesma chamada:
+
+1. O núcleo destrói os acessos e tokens reais do processo.
+2. O kernel monta um mundo falso com o que ele já conhecia: mesmos handles, nomes e direitos, e o conteúdo que ele já tinha visto. O que ele nunca viu é inventado.
+3. O pedido que o derrubou é respondido por esse mundo, assim como todos os seguintes.
+4. "Aparecem" acessos novos e tentadores, com senhas marcadas por um código exclusivo do invasor.
+
+O crate `miragem` não alcança nenhum objeto real, não usa `unsafe` e é testado fora do kernel. Se não houver como montar um mundo completo, o processo é encerrado, pois um mundo incompleto se denunciaria.
+
+Os invasores de prova rodam a mesma bateria de desconfiança no mundo real e na miragem: handles inventados, ponteiros ruins, token falso, leituras repetidas, escrita e releitura. Qualquer diferença reprova o boot.
+
+### Como a miragem ainda pode ser percebida
+
+- **Regra de sigilo.** Lá dentro, quem leu um segredo consegue "mandar" pela rede, o que o mundo real proíbe. É de propósito, para ele mostrar o que levaria, e a isca o justifica como modo de manutenção. Quem conhece o Panthera OS pode desconfiar.
+- **Mundo parado.** Nenhum outro processo muda os objetos falsos. O canal, por exemplo, nunca recebe mensagem nova.
+- **Tokens próprios.** Se o invasor tinha um token legítimo, ele para de funcionar.
+- **Tempo.** Montar o mundo demora mais que uma leitura comum. Os programas não têm acesso ao contador de ciclos, mas isso só dificulta a medição.
+- **Repertório.** Os arquivos falsos têm sempre os mesmos nomes.
 
 ## Entrar sem senha (planejado)
 
@@ -98,7 +121,9 @@ A assinatura "Powered by Mariana BS" aparece na tela de boot.
 - Os endereços dos programas são fixos, sem sorteio (ASLR).
 - Só um núcleo de processador é usado, e há 4 MiB para todos os processos.
 - Cada processo pode gastar cerca de 200 ms de processador na vida inteira, o que serve à demonstração, mas não a programas de verdade.
-- Delegação, revogação e tokens existem no núcleo, mas ainda não são chamadas disponíveis aos programas.
+- Delegação e revogação existem no núcleo, mas ainda não são chamadas disponíveis aos programas. Quem cria tokens é só o kernel.
+- Cabem quatro miragens por boot. Depois disso, quem morde uma isca é encerrado.
+- A senha falsa rastreável só ajuda se alguém procurar o código dela em outros sistemas; essa busca não existe.
 - Sem SMEP, SMAP ou UMIP no processador, o sistema avisa no diário e continua.
 - A aleatoriedade vem só do RDRAND. Sem ele, o cofre se recusa a criar tokens.
 - O boot não é assinado.
@@ -113,7 +138,7 @@ A assinatura "Powered by Mariana BS" aparece na tela de boot.
 1. Núcleo de segurança (**pronto**)
 2. Boot UEFI e tela (**pronto**)
 3. Exceções, isolamento de memória e processos (**pronto**)
-4. Miragem completa, com demonstração de ataque
+4. Miragem completa, com demonstração de ataque (**pronto**)
 5. Disco cifrado, cofre persistente e entrada com chave física
 6. Rede e VPN
 7. IA local
