@@ -8,8 +8,8 @@ use programas::desenho::*;
 use programas::janela::*;
 use programas::*;
 
-const L: i32 = 348;
-const A: i32 = 470;
+const L: i32 = 372;
+const A: i32 = 520;
 const TECLAS: [[&str; 4]; 5] = [
     ["C", "(", ")", "÷"],
     ["7", "8", "9", "×"],
@@ -19,12 +19,12 @@ const TECLAS: [[&str; 4]; 5] = [
 ];
 
 fn lugar(linha: usize, coluna: usize) -> Ret {
-    Ret(12 + coluna as i32 * 82, 134 + linha as i32 * 66, 76, 58)
+    Ret(16 + coluna as i32 * 87, 150 + linha as i32 * 72, 79, 62)
 }
 
 #[no_mangle]
 extern "sysv64" fn efi_main(janela: u64) -> ! {
-    let mut janela = Janela::abrir(janela, L, A);
+    let mut janela = Janela::abrir(janela, (L, A), (L, A));
     let mut conta = Frase::<40>::nova();
     let mut anterior = Frase::<48>::de(format_args!("0,1 + 0,2 = 0,3 (pode conferir)"));
     // Depois do resultado, um número começa outra conta.
@@ -32,23 +32,24 @@ extern "sysv64" fn efi_main(janela: u64) -> ! {
     loop {
         janela.pintar(|q| {
             q.ret(Ret(0, 0, L, A), FUNDO);
-            q.ret(Ret(12, 12, L - 24, 108), PAINEL);
-            q.contorno(Ret(12, 12, L - 24, 108), LINHA);
-            q.recortar(Ret(18, 12, L - 36, 108));
-            q.texto(&COMUM, L - 24 - COMUM.medir(anterior.texto()), 24, anterior.texto(), SUAVE);
+            let visor = Ret(16, 16, L - 32, 118);
+            q.cartao(visor, 14, PAINEL);
+            q.contorno(visor, 14, |x| misturar(BORDA, metal(x * 4), 90));
+            q.recortar(visor.crescer(-6));
+            q.texto(&PEQUENA, L - 32 - PEQUENA.medir(anterior.texto()), 30, anterior.texto(), SUAVE);
             let texto = if conta.texto().is_empty() { "0" } else { conta.texto() };
-            let fonte = if GRANDE.medir(texto) < L - 48 { &GRANDE } else { &COMUM };
-            q.texto(fonte, L - 24 - fonte.medir(texto), 70, texto, TEXTO);
-            q.recortar(Ret(0, 0, L, A));
+            let fonte = if GRANDE.medir(texto) < L - 64 { &GRANDE } else { &COMUM };
+            q.texto(fonte, L - 32 - fonte.medir(texto), 76, texto, TEXTO);
+            q.sem_recorte();
             for (l, linha) in TECLAS.iter().enumerate() {
                 for (c, nome) in linha.iter().enumerate() {
                     q.botao(lugar(l, c), nome, c == 3);
                 }
             }
         });
-        let tecla = match esperar(None) {
+        let tecla = match janela.esperar(None) {
             Evento::Fechar => sair(saida::CERTO),
-            Evento::Clique(x, y) => {
+            Evento::Clique { x, y, .. } => {
                 let achada = (0..5).flat_map(|l| (0..4).map(move |c| (l, c))).find(|(l, c)| lugar(*l, *c).contem(x, y));
                 achada.and_then(|(l, c)| TECLAS[l][c].chars().next())
             }

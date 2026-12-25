@@ -6,6 +6,8 @@ use nucleo::{
     Acesso, Direitos, Entropia, Erro, Handle, Monitor, Objeto, Processo, Rotulo, Token,
 };
 
+use vigia::{Incidente, Modo, Motor, Reacao, Sinal};
+
 use crate::cpu::{dormir, endereco_da_falha};
 use crate::descritores::{entrar, Contexto, VETOR_ESPURIO, VETOR_RELOGIO};
 use crate::memoria::{Falha, Mapa, Permissao, Quadros, INICIO_USUARIO, PAGINA};
@@ -14,11 +16,9 @@ use crate::relogio::Relogio;
 use crate::serial::Serial;
 
 pub const MAX_PROCESSOS: usize = 24;
-pub const MAX_OBJETOS: usize = 16;
+pub const MAX_OBJETOS: usize = 24;
 /// Mundos falsos por boot. Se acabarem, quem morder uma isca é encerrado.
 const MAX_MIRAGENS: usize = 4;
-/// Pulsos do relógio que um processo de prova pode gastar na vida: cerca de 200 ms.
-const ORCAMENTO: u32 = 40;
 const TOPO_DA_PILHA: u64 = INICIO_USUARIO + 0x4000_0000;
 const PAGINAS_DE_PILHA: usize = 16;
 
@@ -44,6 +44,8 @@ pub enum Fim {
     ContextoImpossivel,
     /// A pessoa ou a área de trabalho mandou fechar.
     Encerrado,
+    /// O Vigia encerrou.
+    Vigia,
     /// Mordeu a isca, mas não havia como montar um mundo falso para ele.
     SemMiragem,
 }
@@ -52,6 +54,8 @@ pub enum Fim {
 pub struct Desfecho {
     pub fim: Fim,
     pub miragem: bool,
+    /// O que o Vigia juntou sobre ele.
+    pub incidente: Option<Incidente>,
 }
 
 /// O que um processo é para o kernel.
@@ -65,6 +69,45 @@ pub enum Papel {
     Mesa,
     /// Programa com janela, pelo número em `abi::programa`.
     Aplicativo(u64),
+    /// Comando do terminal, pelo número em `abi::comando`.
+    Comando(u32),
+    /// Examinador de um arquivo vindo de fora.
+    Cela,
+}
+
+impl Papel {
+    pub fn nome(self) -> &'static str {
+        match self {
+            Self::Prova => "programa de prova",
+            Self::Invasor(_) => "invasor de teste",
+            Self::Mesa => "área de trabalho",
+            Self::Aplicativo(n) => abi::programa::NOMES.get(n as usize).copied().unwrap_or("?"),
+            Self::Comando(_) => "comando do terminal",
+            Self::Cela => "examinador de arquivos",
+        }
+    }
+
+    /// Pulsos de 5 ms que ele pode gastar na vida, para quem não deve durar.
+    fn orcamento(self) -> Option<u32> {
+        match self {
+            // Só este precisa estourar o tempo; os outros têm folga para computadores lentos.
+            Self::Prova | Self::Invasor(abi::ataque::LACO_INFINITO) => Some(40),
+            Self::Invasor(_) => Some(400),
+            Self::Comando(_) => Some(1000),
+            Self::Cela => Some(6000),
+            Self::Mesa | Self::Aplicativo(_) => None,
+        }
+    }
+
+    /// Nas provas antigas, o kernel precisa conter o invasor sem ajuda do Vigia. A área de
+    /// trabalho fora do ar deixaria a pessoa no escuro.
+    fn modo(self) -> Modo {
+        match self {
+            Self::Invasor(n) if n < abi::ataque::INSISTIR => Modo::Observar,
+            Self::Mesa => Modo::Observar,
+            _ => Modo::Reagir,
+        }
+    }
 }
 
 /// O que um processo parado está esperando.
@@ -74,6 +117,8 @@ pub enum Espera {
     Evento { destino: u64, prazo: u64 },
     /// Resposta da pessoa a um pedido de exportação.
     Exportacao { tipo: u64, origem: u64, tamanho: usize },
+    /// O kernel ainda está trazendo o que ele vai examinar.
+    Carga,
 }
 
 pub struct EmExecucao {
@@ -83,8 +128,12 @@ pub struct EmExecucao {
     pub papel: Papel,
     pub espera: Espera,
     pub fila: Fila,
-    /// Largura e altura da janela aberta.
-    pub janela: Option<(u32, u32)>,
+    /// Tamanho da janela aberta e o menor que ela aceita.
+    pub janela: Option<[(u32, u32); 2]>,
+    /// Se existir, a única gaveta que ele alcança.
+    pub gaveta_unica: Option<usize>,
+    /// A pessoa apertou Enter nele, e ele ainda não usou isso para rodar um comando.
+    pub enter: bool,
     /// Encerrar na próxima vez.
     pub condenado: bool,
     pulsos: u32,
@@ -106,10 +155,15 @@ impl Fila {
     /// Entra na fila ou se junta a um evento igual. Digitação em excesso é perdida.
     pub fn por(&mut self, novo: [u32; 4]) {
         use abi::evento::*;
-        let comum = matches!(novo[0], PONTEIRO | TECLA | RODA | CLIQUE);
+        let comum = matches!(novo[0], PONTEIRO | TECLA | RODA | CLIQUE | MOVEU);
         if let Some(ultimo) = self.quantos.checked_sub(1).map(|i| &mut self.eventos[i]) {
             // Movimento seguido de movimento: só a última posição importa.
-            if novo[0] == PONTEIRO && ultimo[0] == PONTEIRO && ultimo[3] == novo[3] {
+            let junta = match novo[0] {
+                PONTEIRO | MOVEU => ultimo[3] == novo[3],
+                TAMANHO => true,
+                _ => false,
+            };
+            if junta && ultimo[0] == novo[0] {
                 *ultimo = novo;
                 return;
             }
@@ -140,6 +194,8 @@ pub enum Rumo {
 /// Por que uma chamada não foi atendida.
 pub enum Recusa {
     Negado,
+    /// O endereço ou o tamanho não é dele.
+    Ponteiro,
     /// O processo não pode continuar.
     Fatal(Fim),
 }
@@ -177,7 +233,10 @@ pub struct Sistema {
     mapa: Mapa,
     pub quadros: Quadros,
     relogio: Relogio,
-    monitor: Monitor<MAX_PROCESSOS, MAX_OBJETOS, 96, 8>,
+    monitor: Monitor<MAX_PROCESSOS, MAX_OBJETOS, 160, 8>,
+    pub vigia: Motor<MAX_PROCESSOS>,
+    /// O Vigia mandou encerrar quem está com a vez.
+    pub sentenca: bool,
     pub processos: [Option<EmExecucao>; MAX_PROCESSOS],
     /// Existe depois que a área de trabalho abre.
     pub mesa: Option<Mesa>,
@@ -200,6 +259,8 @@ impl Sistema {
             quadros,
             relogio,
             monitor: Monitor::novo(),
+            vigia: Motor::novo(),
+            sentenca: false,
             processos: [const { None }; MAX_PROCESSOS],
             mesa: None,
             passeio: None,
@@ -318,17 +379,59 @@ impl Sistema {
         (c.dados, c.tamanho, c.escritas) = ([0; abi::MENSAGEM], 0, 0);
     }
 
+    /// Nome e direitos de cada acesso de um processo.
+    pub fn acessos(&self, p: Processo) -> impl Iterator<Item = (&Nome, Direitos)> + '_ {
+        self.monitor.capacidades(p).filter_map(|(_, o, d)| Some((&self.conteudos.get(o.0 as usize)?.nome, d)))
+    }
+
+    /// Diz se o handle é do processo e aponta para `objeto`, sem contar como tentativa.
+    pub fn tem(&self, p: Processo, h: u64, objeto: Objeto) -> bool {
+        Handle::de_bits(h).is_some_and(|h| self.monitor.capacidades(p).any(|(meu, o, _)| meu == h && o == objeto))
+    }
+
     /// Exige que o handle seja de `objeto` e que o núcleo permita escrever nele agora.
     pub fn autorizar(&mut self, p: Processo, h: u64, objeto: Objeto) -> Result<(), Recusa> {
-        let h = handle(h)?;
+        self.autorizar_com(p, h, objeto, Direitos::ESCREVER)
+    }
+
+    /// Exige que o handle seja de `objeto` e que o núcleo permita o uso agora.
+    pub fn autorizar_com(&mut self, p: Processo, h: u64, objeto: Objeto, d: Direitos) -> Result<(), Recusa> {
         // Conferir antes o objeto evita marcar o processo por engano, ou morder uma isca.
-        if !self.monitor.capacidades(p).any(|(meu, o, _)| meu == h && o == objeto) {
+        if !self.tem(p, h, objeto) {
+            self.notar(p, Sinal::AcessoNegado);
             return Err(Recusa::Negado);
         }
-        match self.monitor.escrever(p, h)? {
+        let h = handle(h)?;
+        let acesso = if d == Direitos::LER { self.monitor.ler(p, h) } else { self.monitor.escrever(p, h) };
+        match acesso? {
             Acesso::Real(o) if o == objeto => Ok(()),
             _ => Err(Recusa::Negado),
         }
+    }
+
+    /// Conta algo estranho ao Vigia.
+    pub fn notar(&mut self, p: Processo, s: Sinal) {
+        if self.vigia.sinal(p.0 as usize, s, self.pulsos) != Reacao::Nada {
+            self.sentenca = true;
+        }
+    }
+
+    /// Conta ao Vigia as recusas que o núcleo anotou desde `antes`.
+    fn notar_recusas(&mut self, p: Processo, antes: u64) {
+        use nucleo::Evento;
+        let total = self.monitor.total_eventos();
+        let novos = (total - antes) as usize;
+        let guardados = self.monitor.eventos().count();
+        let mut sinais = [None; 4];
+        for (vaga, e) in sinais.iter_mut().zip(self.monitor.eventos().skip(guardados.saturating_sub(novos))) {
+            *vaga = match e {
+                Evento::Negado(q, Erro::FluxoProibido) if q == p => Some(Sinal::VazamentoBarrado),
+                Evento::Negado(q, _) if q == p => Some(Sinal::AcessoNegado),
+                Evento::Miragem(q, _) if q == p => Some(Sinal::Isca),
+                _ => None,
+            };
+        }
+        sinais.into_iter().flatten().for_each(|s| self.notar(p, s));
     }
 
     pub fn conceder(&mut self, p: Processo, o: Objeto, d: Direitos) -> Result<u64, Erro> {
@@ -344,6 +447,7 @@ impl Sistema {
         }
         // Como se a entrada tivesse sido chamada: 8 bytes abaixo do alinhamento de 16.
         let contexto = Contexto::novo(programa.entrada, TOPO_DA_PILHA - 8, argumentos);
+        self.vigia.nasceu(p.0 as usize, vigia::Nome::novo(papel.nome()), papel.modo());
         let vaga = &mut self.processos[p.0 as usize];
         assert!(vaga.is_none(), "processo carregado duas vezes");
         *vaga = Some(EmExecucao {
@@ -354,6 +458,8 @@ impl Sistema {
             espera: Espera::Nada,
             fila: Fila::VAZIA,
             janela: None,
+            gaveta_unica: None,
+            enter: false,
             condenado: false,
             pulsos: 0,
         });
@@ -402,9 +508,14 @@ impl Sistema {
     fn encerrar(&mut self, mut p: EmExecucao, fim: Fim) {
         let miragem = self.monitor.na_miragem(p.id);
         self.monitor.encerrar_processo(p.id);
-        self.desfechos[p.id.0 as usize] = Some(Desfecho { fim, miragem });
+        if let Some(s) = sinal_do_fim(fim) {
+            self.notar(p.id, s);
+        }
+        self.sentenca = false;
+        let incidente = self.vigia.morreu(p.id.0 as usize);
+        self.desfechos[p.id.0 as usize] = Some(Desfecho { fim, miragem, incidente });
         if self.mesa.is_some() {
-            self.despedir(&mut p, fim);
+            self.despedir(&mut p, fim, incidente);
         }
         p.mapa.destruir(&mut self.quadros);
     }
@@ -421,10 +532,21 @@ impl Sistema {
                 self.relogio.confirmar();
                 self.pulsos += 1;
                 p.pulsos += 1;
-                let de_prova = matches!(p.papel, Papel::Prova | Papel::Invasor(_));
-                return (de_prova && p.pulsos >= ORCAMENTO).then_some(Fim::TempoEsgotado);
+                let acabou = p.papel.orcamento().is_some_and(|o| p.pulsos >= o);
+                return acabou.then_some(Fim::TempoEsgotado);
             } else if vetor == abi::VETOR as u64 {
-                match self.atender(p) {
+                if p.contexto.marcas_estranhas() {
+                    self.notar(p.id, Sinal::RetornoForjado);
+                }
+                let antes = self.monitor.total_eventos();
+                let rumo = self.atender(p);
+                if self.monitor.total_eventos() != antes {
+                    self.notar_recusas(p.id, antes);
+                }
+                if core::mem::take(&mut self.sentenca) {
+                    return Some(Fim::Vigia);
+                }
+                match rumo {
                     Rumo::Continuar => {}
                     Rumo::PassarAVez => return None,
                     Rumo::Encerrar(fim) => return Some(fim),
@@ -460,6 +582,10 @@ impl Sistema {
             Ok(n) => n as u64,
             // Todo motivo de recusa vira a mesma resposta.
             Err(Recusa::Negado) => abi::NEGADO,
+            Err(Recusa::Ponteiro) => {
+                self.notar(p.id, Sinal::PonteiroProibido);
+                abi::NEGADO
+            }
             Err(Recusa::Fatal(fim)) => return Rumo::Encerrar(fim),
         };
         Rumo::Continuar
@@ -471,7 +597,7 @@ impl Sistema {
     fn chamada_ler(&mut self, p: &mut EmExecucao, h: u64, destino: u64, tamanho: u64) -> Result<usize, Recusa> {
         let tamanho = tamanho_valido(tamanho)?;
         if !p.mapa.acessivel(destino, tamanho, true) {
-            return Err(Recusa::Negado);
+            return Err(Recusa::Ponteiro);
         }
         let mut resposta = [0; abi::MENSAGEM];
         let n = self.ler(p.id, handle(h)?, &mut resposta[..tamanho])?;
@@ -482,14 +608,14 @@ impl Sistema {
         let tamanho = tamanho_valido(tamanho)?;
         let mut dados = [0; abi::MENSAGEM];
         if !p.mapa.copiar_de(origem, &mut dados[..tamanho]) {
-            return Err(Recusa::Negado);
+            return Err(Recusa::Ponteiro);
         }
         self.escrever(p.id, handle(h)?, &dados, tamanho)
     }
 
     fn chamada_listar(&mut self, p: &mut EmExecucao, posicao: u64, destino: u64, tamanho: u64) -> Result<usize, Recusa> {
         if tamanho != abi::ENTRADA as u64 || !p.mapa.acessivel(destino, abi::ENTRADA, true) {
-            return Err(Recusa::Negado);
+            return Err(Recusa::Ponteiro);
         }
         let posicao = usize::try_from(posicao).map_err(|_| Recusa::Negado)?;
         let achado = match self.miragem_de(p.id) {
@@ -612,6 +738,24 @@ impl Sistema {
     }
 }
 
+/// O que o fim de um processo revela.
+fn sinal_do_fim(fim: Fim) -> Option<Sinal> {
+    // Bits do código de erro de uma falha de página.
+    const PRESENTE: u64 = 1;
+    const EXECUCAO: u64 = 16;
+    /// Endereços baixos costumam ser erro de programação, e não ataque.
+    const BAIXO: u64 = 0x10000;
+    Some(match fim {
+        Fim::Excecao { vetor: 14, erro, .. } if erro & EXECUCAO != 0 => Sinal::CodigoInjetado,
+        Fim::Excecao { vetor: 14, erro, endereco } if erro & PRESENTE != 0 || endereco >= BAIXO => Sinal::MemoriaAlheia,
+        Fim::Excecao { vetor: 6 | 13, .. } => Sinal::InstrucaoProibida,
+        Fim::ContextoImpossivel => Sinal::RetornoForjado,
+        Fim::TempoEsgotado => Sinal::Travou,
+        Fim::Excecao { .. } | Fim::Saiu(abi::saida::PANICO) => Sinal::Queda,
+        Fim::Saiu(_) | Fim::Encerrado | Fim::Vigia | Fim::SemMiragem => return None,
+    })
+}
+
 /// Vê se o que o processo esperava chegou. Só então ele volta a rodar.
 fn acordar(p: &mut EmExecucao, agora: u64) -> bool {
     let Espera::Evento { destino, prazo } = p.espera else {
@@ -648,7 +792,7 @@ fn handle(bits: u64) -> Result<Handle, Recusa> {
 }
 
 fn tamanho_valido(tamanho: u64) -> Result<usize, Recusa> {
-    usize::try_from(tamanho).ok().filter(|t| *t <= abi::MENSAGEM).ok_or(Recusa::Negado)
+    usize::try_from(tamanho).ok().filter(|t| *t <= abi::MENSAGEM).ok_or(Recusa::Ponteiro)
 }
 
 fn responder(deu_certo: bool, n: usize) -> Result<usize, Recusa> {

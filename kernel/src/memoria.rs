@@ -12,7 +12,7 @@ const FAIXA_USUARIO: usize = 200;
 pub const INICIO_USUARIO: u64 = (FAIXA_USUARIO as u64) << 39;
 const FIM_USUARIO: u64 = INICIO_USUARIO + (1 << 39);
 
-pub const QUADROS: usize = 8192;
+pub const QUADROS: usize = 40_960;
 
 const PRESENTE: u64 = 1;
 const ESCRITA: u64 = 1 << 1;
@@ -251,6 +251,23 @@ impl Mapa {
             // SAFETY: `traduzir` devolve um byte de um quadro deste programa, que está parado, e
             // `n` não passa da página.
             unsafe { ptr::copy_nonoverlapping(fisico as *const u8, parte.as_mut_ptr(), n) };
+            feitos += n;
+        }
+        true
+    }
+
+    /// Percorre pontos de imagem do programa, um trecho por página, com a posição de cada trecho.
+    pub fn percorrer(&self, inicio: u64, pontos: usize, mut f: impl FnMut(usize, &[u32])) -> bool {
+        if !inicio.is_multiple_of(4) || !self.acessivel(inicio, pontos * 4, false) {
+            return false;
+        }
+        let mut feitos = 0;
+        while feitos < pontos {
+            let endereco = inicio + (feitos * 4) as u64;
+            let Some(fisico) = self.traduzir(endereco, false) else { return false };
+            let n = (ate_o_fim_da_pagina(endereco) / 4).min(pontos - feitos);
+            // SAFETY: idem, alinhado a 4 bytes. O programa não roda enquanto o trecho é usado.
+            f(feitos, unsafe { core::slice::from_raw_parts(fisico as *const u32, n) });
             feitos += n;
         }
         true

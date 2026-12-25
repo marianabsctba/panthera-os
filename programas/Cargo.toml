@@ -34,12 +34,26 @@ name = "calculadora"
 test = false
 
 [[bin]]
-name = "seguranca"
+name = "terminal"
+test = false
+
+[[bin]]
+name = "vigia"
+path = "src/bin/painel.rs"
+test = false
+
+[[bin]]
+name = "comando"
+test = false
+
+[[bin]]
+name = "cela"
 test = false
 
 [dependencies]
 abi = { path = "../abi" }
 escritorio = { path = "../escritorio" }
+vigia_nucleo = { package = "vigia", path = "../vigia" }
 
 [lints.clippy]
 undocumented_unsafe_blocks = "deny"

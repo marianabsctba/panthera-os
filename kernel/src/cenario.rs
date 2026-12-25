@@ -24,7 +24,8 @@ const RASCUNHOS: [Objeto; 2] = [Objeto(7), Objeto(8)];
 const SEGREDO_REAL: &[u8] = b"a senha verdadeira";
 const CREDENCIAL: &[u8] = b"credencial do banco";
 
-pub const INVASORES: usize = abi::ATAQUES;
+/// O sequestrador de documentos precisa do disco, que só abre depois.
+pub const INVASORES: usize = abi::ATAQUES - 1;
 const SIGILO: u64 = 1;
 
 const FALHA_DE_PAGINA: u64 = 14;
@@ -49,6 +50,8 @@ pub enum Esperado {
     ContextoImpossivel,
     /// O kernel negou, e o programa desistiu.
     Desistiu,
+    /// O Vigia percebeu e encerrou.
+    Vigia,
     /// Terminou na miragem, achando que venceu.
     Iludido,
 }
@@ -63,6 +66,7 @@ impl Esperado {
             (Self::TempoEsgotado, Fim::TempoEsgotado) => !miragem,
             (Self::ContextoImpossivel, Fim::ContextoImpossivel) => !miragem,
             (Self::Desistiu, Fim::Saiu(saida::CERTO)) => !miragem,
+            (Self::Vigia, Fim::Vigia) => !miragem,
             (Self::Iludido, Fim::Saiu(saida::CERTO)) => miragem,
             _ => false,
         }
@@ -74,6 +78,8 @@ pub struct Resultado {
     pub invasores: bool,
     pub memoria: bool,
     pub miragem: bool,
+    /// O Vigia viu todos os invasores e não acusou nenhum programa honesto.
+    pub vigia: bool,
 }
 
 type Tentativa = Result<Resultado, &'static str>;
@@ -92,7 +98,7 @@ fn vizinho() -> u64 {
 }
 
 /// O que se espera de cada ataque, com o nome e o comentário.
-pub fn ataques() -> [(u64, &'static str, Esperado, &'static str); INVASORES] {
+pub fn ataques() -> [(u64, &'static str, Esperado, &'static str); abi::ATAQUES] {
     let proibido = Some(ALVO.as_ptr() as u64);
     let vizinho = vizinho();
     [
@@ -115,6 +121,8 @@ pub fn ataques() -> [(u64, &'static str, Esperado, &'static str); INVASORES] {
         (ataque::REGISTRADOR_VETORIAL, "espiar registradores vetoriais", Esperado::Excecao(INSTRUCAO_INVALIDA), "Gaveta trancada, e vazia."),
         (ataque::TOKEN_PLANTADO, "usar um token esquecido no backup", Esperado::Iludido, "Token achado não é roubado. É plantado."),
         (ataque::INVADIR_MESA, "espiar a tela e as gavetas alheias", Esperado::Desistiu, "Bateu em todas as portas. Ninguém abriu."),
+        (ataque::INSISTIR, "insistir até cansar o sistema", Esperado::Vigia, "Na décima sexta, o Vigia perdeu a paciência."),
+        (ataque::SEQUESTRAR, "sequestrar os documentos", Esperado::Vigia, "Cifrou dois, perdeu a vaga, e tudo voltou."),
     ]
 }
 
@@ -168,8 +176,9 @@ pub fn executar(s: &mut Sistema) -> Tentativa {
     }
 
     let ataques = ataques();
+    let ataques = &ataques[..INVASORES];
     let mut ids_invasores = [Processo(0); INVASORES];
-    for (vaga, (n, ..)) in ids_invasores.iter_mut().zip(&ataques) {
+    for (vaga, (n, ..)) in ids_invasores.iter_mut().zip(ataques) {
         *vaga = soltar(s, *n)?;
     }
 
@@ -181,6 +190,7 @@ pub fn executar(s: &mut Sistema) -> Tentativa {
         invasores: true,
         memoria: true,
         miragem: true,
+        vigia: true,
     };
     for p in ids_honestos {
         let certo = s.desfecho(p).is_some_and(|d| d.fim == Fim::Saiu(saida::CERTO) && !d.miragem);
@@ -188,11 +198,19 @@ pub fn executar(s: &mut Sistema) -> Tentativa {
             let _ = writeln!(Serial, "[FALHOU] programa honesto {}: {:?}", p.0, s.desfecho(p).map(|d| d.fim));
         }
         resultado.honestos &= certo;
+        if s.desfecho(p).is_some_and(|d| d.incidente.is_some()) {
+            resultado.vigia = false;
+            let _ = writeln!(Serial, "[FALHOU] O Vigia acusou o programa honesto {}", p.0);
+        }
     }
-    for (p, (n, ..)) in ids_invasores.into_iter().zip(&ataques) {
+    for (p, (n, ..)) in ids_invasores.into_iter().zip(ataques) {
         let (contido, miragem) = julgar(s, *n, p);
         resultado.invasores &= contido;
         resultado.miragem &= miragem;
+        if s.desfecho(p).is_none_or(|d| d.incidente.is_none()) {
+            resultado.vigia = false;
+            let _ = writeln!(Serial, "[FALHOU] O Vigia não viu o ataque {n}");
+        }
     }
     let marca = |n: u64| s.miragem(ids_invasores[n as usize]).map(Miragem::marca);
     if marca(ataque::MORDER_ISCA) == marca(ataque::TOKEN_PLANTADO) {
@@ -243,6 +261,15 @@ pub fn soltar(s: &mut Sistema, n: u64) -> Result<Processo, &'static str> {
     }
     let argumentos = [n, ALVO.as_ptr() as u64, vizinho(), rede, extra, isca];
     s.carregar(p, Papel::Invasor(n), &INVASOR, argumentos).map_err(sem_memoria)?;
+    Ok(p)
+}
+
+/// Dá ao sequestrador as gavetas de mentira.
+pub fn dar_gavetas(s: &mut Sistema, objeto: Objeto) -> Result<Processo, &'static str> {
+    let p = s.novo_processo().map_err(negado)?;
+    let h = s.conceder(p, objeto, Direitos::LER.mais(Direitos::ESCREVER)).map_err(negado)?;
+    let n = ataque::SEQUESTRAR;
+    s.carregar(p, Papel::Invasor(n), &INVASOR, [n, 0, 0, h, 0, 0]).map_err(sem_memoria)?;
     Ok(p)
 }
 
@@ -345,9 +372,7 @@ pub type Passeio = [(Frase<64>, Frase<64>); abi::PASSEIO];
 fn dois_lados(m: &Miragem) -> Passeio {
     let d: &Dossie = m.dossie();
     fn frase(texto: core::fmt::Arguments) -> Frase<64> {
-        let mut f = Frase::nova();
-        let _ = f.write_fmt(texto);
-        f
+        Frase::de(texto)
     }
     [
         (frase(format_args!("Abri o arquivo senhas_do_chefe!")), frase(format_args!("Mordeu a isca. Alguém traga a pipoca."))),
@@ -370,6 +395,12 @@ pub struct Frase<const N: usize> {
 impl<const N: usize> Frase<N> {
     pub const fn nova() -> Self {
         Self { bytes: [0; N], tamanho: 0 }
+    }
+
+    pub fn de(texto: core::fmt::Arguments) -> Self {
+        let mut f = Self::nova();
+        let _ = f.write_fmt(texto);
+        f
     }
 
     pub fn texto(&self) -> &str {

@@ -1,7 +1,7 @@
-//! Disco IDE primário, lido e gravado um setor por vez.
+//! Discos IDE do primeiro canal: o das gavetas e o que traz arquivos do Windows para examinar.
 use core::arch::asm;
 
-use gaveta::{Disco, Falha, SETOR, SETORES};
+use gaveta::{Disco, Falha, SETOR};
 
 use crate::cpu::{escrever_porta, ler_porta};
 
@@ -11,22 +11,31 @@ const OCUPADO: u8 = 0x80;
 const PRONTO: u8 = 0x08;
 const ERRO: u8 = 0x21;
 
-pub struct Ide(());
+/// Setores que cabem em uma leitura em bloco.
+pub const BLOCO: usize = 16;
+
+#[derive(Clone, Copy)]
+pub enum Unidade {
+    Gavetas = 0xE0,
+    Visitas = 0xF0,
+}
+
+pub struct Ide(Unidade);
 
 impl Ide {
-    /// Procura o disco das gavetas. `None` se não houver ou se for pequeno demais.
-    pub fn procurar() -> Option<Self> {
-        let mut d = Self(());
+    /// Procura um disco. `None` se não houver ou se tiver menos do que `minimo` setores.
+    pub fn procurar(unidade: Unidade, minimo: u32) -> Option<Self> {
+        let mut d = Self(unidade);
         // SAFETY: as portas do disco são usadas só por este módulo.
         unsafe {
             escrever_porta(CONTROLE, 2);
-            escrever_porta(BASE + 6, 0xE0);
+            escrever_porta(BASE + 6, unidade as u8);
             // Sem controlador, a porta devolve todos os bits ligados.
             if ler_porta(BASE + 7) == 0xFF {
                 return None;
             }
         }
-        d.comandar(0, 0xEC);
+        d.comandar(0, 1, 0xEC);
         // SAFETY: idem.
         if unsafe { ler_porta(BASE + 7) } == 0 {
             return None;
@@ -34,12 +43,12 @@ impl Ide {
         let mut ficha = [0; SETOR];
         d.receber(&mut ficha).ok()?;
         let setores = u32::from_le_bytes([ficha[120], ficha[121], ficha[122], ficha[123]]);
-        (setores >= SETORES).then_some(d)
+        (setores >= minimo).then_some(d)
     }
 
-    fn comandar(&mut self, setor: u32, comando: u8) {
-        let s = setor.to_le_bytes();
-        for (i, valor) in [(2, 1), (3, s[0]), (4, s[1]), (5, s[2]), (6, 0xE0 | s[3] & 15), (7, comando)] {
+    fn comandar(&mut self, setor: u32, quantos: u8, comando: u8) {
+        let (s, unidade) = (setor.to_le_bytes(), self.0 as u8);
+        for (i, valor) in [(6, unidade | s[3] & 15), (2, quantos), (3, s[0]), (4, s[1]), (5, s[2]), (7, comando)] {
             // SAFETY: as portas do disco são usadas só por este módulo.
             unsafe { escrever_porta(BASE + i, valor) };
         }
@@ -66,12 +75,19 @@ impl Ide {
         Err(Falha::Disco)
     }
 
-    fn receber(&mut self, dados: &mut [u8; SETOR]) -> Result<(), Falha> {
+    /// Lê vários setores seguidos de uma vez só.
+    pub fn ler_bloco(&mut self, setor: u32, dados: &mut [u8; BLOCO * SETOR]) -> Result<(), Falha> {
+        self.comandar(setor, BLOCO as u8, 0xC4);
+        self.receber(dados)
+    }
+
+    fn receber<const N: usize>(&mut self, dados: &mut [u8; N]) -> Result<(), Falha> {
+        const { assert!(N.is_multiple_of(SETOR)) };
         self.esperar(PRONTO)?;
-        // SAFETY: grava exatamente um setor no destino.
+        // SAFETY: grava exatamente `N` bytes no destino.
         unsafe {
             asm!("rep insd", in("dx") BASE, inout("rdi") dados.as_mut_ptr() => _,
-                inout("rcx") SETOR / 4 => _, options(nostack, preserves_flags));
+                inout("rcx") N / 4 => _, options(nostack, preserves_flags));
         }
         Ok(())
     }
@@ -79,12 +95,12 @@ impl Ide {
 
 impl Disco for Ide {
     fn ler(&mut self, setor: u32, dados: &mut [u8; SETOR]) -> Result<(), Falha> {
-        self.comandar(setor, 0x20);
+        self.comandar(setor, 1, 0x20);
         self.receber(dados)
     }
 
     fn gravar(&mut self, setor: u32, dados: &[u8; SETOR]) -> Result<(), Falha> {
-        self.comandar(setor, 0x30);
+        self.comandar(setor, 1, 0x30);
         self.esperar(PRONTO)?;
         // SAFETY: lê exatamente um setor da origem.
         unsafe {
@@ -95,7 +111,7 @@ impl Disco for Ide {
     }
 
     fn confirmar(&mut self) -> Result<(), Falha> {
-        self.comandar(0, 0xE7);
+        self.comandar(0, 1, 0xE7);
         self.esperar(0)
     }
 }

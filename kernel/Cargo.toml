@@ -17,6 +17,7 @@ gaveta = { path = "../gaveta" }
 miragem = { path = "../miragem" }
 nucleo = { path = "../nucleo" }
 teclado = { path = "../teclado" }
+vigia = { path = "../vigia" }
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

@@ -130,7 +130,7 @@ impl<'a> Tela<'a> {
 
     /// Escreve uma linha do relatório de boot.
     pub fn linha(&mut self, n: usize, texto: &str, passou: bool) {
-        let y = self.y0 + 190 + n * 40;
+        let y = self.y0 + 180 + n * 37;
         let (selo, cor) = if passou { ("OK", ROSA) } else { ("FALHOU", ALERTA) };
         self.texto(self.coluna(), y, selo, cor);
         self.texto(self.coluna() + 112, y, texto, if passou { SUAVE } else { ALERTA });

@@ -213,10 +213,17 @@ impl Video {
         if y >= self.altura || x >= self.largura {
             return;
         }
-        for (i, &c) in pontos.iter().take(self.largura - x).enumerate() {
-            let c = if self.inverter { c.swap_bytes() >> 8 } else { c };
-            // SAFETY: a posição está dentro da tela, conferida em `video`.
-            unsafe { self.base.add(y * self.por_linha + x + i).write_volatile(c) };
+        let pontos = &pontos[..pontos.len().min(self.largura - x)];
+        // SAFETY: a posição está dentro da tela, conferida em `video`.
+        let destino = unsafe { self.base.add(y * self.por_linha + x) };
+        if !self.inverter {
+            // SAFETY: `pontos` cabe no resto da linha, e a memória de vídeo não é de mais ninguém.
+            unsafe { destino.copy_from_nonoverlapping(pontos.as_ptr(), pontos.len()) };
+            return;
+        }
+        for (i, c) in pontos.iter().enumerate() {
+            // SAFETY: idem.
+            unsafe { destino.add(i).write_volatile(c.swap_bytes() >> 8) };
         }
     }
 
@@ -225,10 +232,16 @@ impl Video {
         let (base, por_linha, largura) = (self.base, self.por_linha, self.largura);
         let inverter = self.inverter;
         for (y, linha) in self.quadro().chunks_exact(largura).enumerate() {
-            for (x, &c) in linha.iter().enumerate() {
-                let c = if inverter { c.swap_bytes() >> 8 } else { c };
-                // SAFETY: `video` conferiu que `por_linha * altura` cabe na memória de vídeo.
-                unsafe { base.add(y * por_linha + x).write_volatile(c) };
+            // SAFETY: `video` conferiu que `por_linha * altura` cabe na memória de vídeo.
+            let destino = unsafe { base.add(y * por_linha) };
+            if !inverter {
+                // SAFETY: a linha inteira cabe, e a memória de vídeo não é de mais ninguém.
+                unsafe { destino.copy_from_nonoverlapping(linha.as_ptr(), largura) };
+                continue;
+            }
+            for (x, c) in linha.iter().enumerate() {
+                // SAFETY: idem.
+                unsafe { destino.add(x).write_volatile(c.swap_bytes() >> 8) };
             }
         }
     }

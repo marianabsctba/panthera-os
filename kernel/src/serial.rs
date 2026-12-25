@@ -90,6 +90,20 @@ impl Passagem {
         Some((Self(()), Apresentacao { chave, leiaute }))
     }
 
+    /// Conta algo ao Windows em uma linha. Quebras de linha no meio viram espaço.
+    pub fn contar(&mut self, linha: fmt::Arguments) {
+        struct Reta;
+        impl fmt::Write for Reta {
+            fn write_str(&mut self, s: &str) -> fmt::Result {
+                s.bytes().for_each(|b| enviar(COM2, if b == b'\n' { b' ' } else { b }));
+                Ok(())
+            }
+        }
+        enviar(COM2, b'\n');
+        let _ = fmt::write(&mut Reta, linha);
+        enviar(COM2, b'\n');
+    }
+
     /// Envia um arquivo com tamanho e soma de conferência.
     pub fn enviar(&mut self, tipo: u64, partes: impl Iterator<Item = u8> + Clone, tamanho: usize) {
         let soma = partes.clone().fold(0xCBF2_9CE4_8422_2325u64, |s, b| {

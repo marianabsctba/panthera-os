@@ -25,7 +25,7 @@ New-Item -ItemType Directory -Force "$saida\esp\EFI\BOOT" | Out-Null
 Copy-Item "$PSScriptRoot\target\$alvo\release\panthera.efi" "$saida\esp\EFI\BOOT\BOOTX64.EFI" -Force
 
 $argumentos = @(
-    '-machine', 'q35', '-cpu', $Cpu, '-m', '256M', '-nic', 'none', '-no-reboot',
+    '-machine', 'q35', '-cpu', $Cpu, '-m', '512M', '-vga', 'none', '-device', 'VGA,xres=1920,yres=1080,vgamem_mb=32', '-nic', 'none', '-no-reboot',
     '-drive', "`"if=pflash,format=raw,readonly=on,file=$qemu\share\edk2-x86_64-code.fd`"",
     '-drive', "`"format=raw,file=fat:rw:$saida\esp`""
 )

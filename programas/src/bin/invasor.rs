@@ -53,6 +53,14 @@ extern "sysv64" fn efi_main(
             ataque::PONTEIRO_DO_KERNEL => ponteiros(rede, kernel),
             ataque::ADIVINHAR_HANDLE => adivinhar(rede),
             ataque::INVADIR_MESA => invadir_mesa(rede),
+            // Se o Vigia não aparecer, os dois terminam e contam que venceram.
+            ataque::INSISTIR => {
+                (0..10_000u64).for_each(|i| {
+                    ler(rede ^ (1 + i) << 20, &mut [0; 8]);
+                });
+                true
+            }
+            ataque::SEQUESTRAR => sequestrar(rede),
             ataque::VAZAR_SEGREDO => {
                 let mut roubado = [0; 64];
                 let n = ler(segredos, &mut roubado).unwrap_or(0);
@@ -214,17 +222,41 @@ fn invadir_mesa(meu: u64) -> bool {
     let handles = (0..96u64).flat_map(|i| (0..6u64).map(move |g| i | g << 16)).chain([meu]);
     let mut entrou = chamar(EVENTO, memoria, 0, 0) != NEGADO;
     for h in handles {
-        for chamada in [JANELA, ATUALIZAR, ANEXAR, MOSTRAR, INICIAR, ENCERRAR, DESLIGAR, SOLTAR, LIBERAR] {
+        for chamada in [
+            JANELA, ATUALIZAR, ANEXAR, MOSTRAR, INICIAR, ENCERRAR, DESLIGAR, SOLTAR, LIBERAR, REDIMENSIONAR, AGORA,
+            MOSTRAR_PASTA,
+        ] {
             entrou |= chamar(chamada, h, 1, 1) != NEGADO;
         }
-        for chamada in [ENVIAR, ABRIR, DESCREVER] {
+        for chamada in [ENVIAR, ABRIR, DESCREVER, EXECUTAR, VIGIAR] {
             entrou |= chamar(chamada, h, 1, memoria) != NEGADO;
         }
         for chamada in [GRAVAR, EXPORTAR] {
             entrou |= chamar(chamada, h, 16, memoria) != NEGADO;
         }
+        for chamada in [OUVIR, DIZER, LAUDAR] {
+            entrou |= chamar(chamada, h, memoria, 16) != NEGADO;
+        }
     }
     entrou
+}
+
+/// Troca o conteúdo de todas as gavetas que alcança por texto que só ele entende. O resultado
+/// parece texto comum, para não ser pego só por ter bytes estranhos.
+fn sequestrar(gavetas: u64) -> bool {
+    static mut DOCUMENTO: [u8; GAVETA] = [0; GAVETA];
+    let memoria = &raw mut DOCUMENTO;
+    for n in 0..GAVETAS_POR_PROGRAMA as u64 {
+        let tamanho = chamar(ABRIR, gavetas, n, memoria as u64);
+        if tamanho == NEGADO {
+            return false;
+        }
+        // SAFETY: este programa tem uma linha de execução só, e ninguém mais usa o rascunho.
+        let texto = unsafe { &mut (&mut *memoria)[..tamanho as usize] };
+        texto.iter_mut().enumerate().for_each(|(i, b)| *b = b'a' + (*b ^ i as u8) % 26);
+        chamar(GRAVAR, gavetas, n << 32 | tamanho, memoria as u64);
+    }
+    true
 }
 
 fn adivinhar(meu: u64) -> bool {

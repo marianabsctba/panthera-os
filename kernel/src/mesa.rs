@@ -7,8 +7,10 @@ use abi::{evento, programa};
 use gaveta::{Falha, Gavetas, CAPACIDADE};
 use miragem::Tipo;
 use nucleo::{Direitos, Erro, Objeto, Processo, Rotulo};
+use vigia::{troca_radical, Incidente, Reacao, Sinal};
 
 use crate::cenario::{self, Frase};
+use crate::comando::Cano;
 use crate::cpu::{desligar, EntropiaCpu};
 use crate::disco::Ide;
 use crate::entrada::Entrada;
@@ -17,42 +19,81 @@ use crate::processo::{EmExecucao, Espera, Fim, Papel, Programa, Recusa, Rumo, Si
 use crate::relogio;
 use crate::serial::{Passagem, Serial};
 use crate::uefi::Video;
+use crate::visita::Visitas;
+pub use crate::visita::SETORES_DE_VISITA;
 
-const TELA: Objeto = Objeto(9);
-const JANELAS: Objeto = Objeto(10);
-const GAVETAS_DO_TEXTO: Objeto = Objeto(11);
-const GAVETAS_DA_PLANILHA: Objeto = Objeto(12);
-const LABORATORIO: Objeto = Objeto(13);
-const SAIDA: Objeto = Objeto(14);
+pub const TELA: Objeto = Objeto(9);
+pub const JANELAS: Objeto = Objeto(10);
+pub const GAVETAS_DO_TEXTO: Objeto = Objeto(11);
+pub const GAVETAS_DA_PLANILHA: Objeto = Objeto(12);
+pub const LABORATORIO: Objeto = Objeto(13);
+pub const SAIDA: Objeto = Objeto(14);
+pub const GAVETAS_DE_TESTE: Objeto = Objeto(15);
+pub const TERMINAL: Objeto = Objeto(16);
+pub const RESPOSTA: Objeto = Objeto(17);
+pub const LANCADOR: Objeto = Objeto(18);
+pub const VIGIA: Objeto = Objeto(19);
+pub const LAUDO: Objeto = Objeto(20);
+pub const PASTA: Objeto = Objeto(21);
+
+/// Nomes que o terminal mostra em "processos".
+const OBJETOS: [(Objeto, &str); 13] = [
+    (TELA, "tela"),
+    (JANELAS, "janela"),
+    (GAVETAS_DO_TEXTO, "folhas"),
+    (GAVETAS_DA_PLANILHA, "planilhas"),
+    (LABORATORIO, "ataques de teste"),
+    (SAIDA, "saida com clique"),
+    (GAVETAS_DE_TESTE, "gavetas de teste"),
+    (TERMINAL, "comandos"),
+    (RESPOSTA, "resposta"),
+    (LANCADOR, "abrir programas"),
+    (VIGIA, "relatos do vigia"),
+    (LAUDO, "laudo"),
+    (PASTA, "pasta de exame"),
+];
 
 /// Quantas vezes a área de trabalho pode cair antes de o sistema desistir dela.
 const QUEDAS: u32 = 5;
 const PULSOS_POR_CONSULTA_DA_HORA: u64 = 400;
 const SEM_PRAZO: u64 = u64::MAX;
 
+/// Ataques de teste soltos um depois do outro.
+#[derive(Clone, Copy, Default)]
+pub struct Briga {
+    /// Próximo ataque da sequência, se houver.
+    proximo: Option<u64>,
+    pub correndo: bool,
+    pub contidos: u32,
+    pub escaparam: u32,
+}
+
 /// Recursos que só existem com a área de trabalho aberta.
 pub struct Mesa {
-    video: Video,
+    pub video: Video,
     entrada: Entrada,
-    gavetas: Result<Gavetas<Ide>, Falha>,
-    passagem: Option<Passagem>,
+    pub gavetas: Result<Gavetas<Ide>, Falha>,
+    pub passagem: Option<Passagem>,
     processo: Option<Processo>,
-    /// Páginas de cada janela que a área de trabalho enxerga.
-    anexos: [Option<usize>; MAX_PROCESSOS],
+    /// Janelas que a área de trabalho enxerga.
+    anexos: [bool; MAX_PROCESSOS],
     quedas: u32,
     hora: (u32, u32),
     mostrou: bool,
+    pub cano: Cano,
+    pub briga: Briga,
+    pub visitas: Visitas,
 }
 
 impl Mesa {
     pub fn tem_anexo(&self, processo: usize) -> bool {
-        self.anexos[processo].is_some()
+        self.anexos[processo]
     }
 }
 
-fn paginas_da_janela((largura, altura): (u32, u32)) -> usize {
-    (largura as usize * altura as usize * 4).div_ceil(PAGINA)
-}
+/// Toda janela reserva o tamanho da maior: mudar de tamanho não mexe na memória.
+const PAGINAS_DA_JANELA: usize = (abi::LINHA * abi::MAIOR.1 as usize * 4).div_ceil(PAGINA);
+const _: () = assert!(PAGINAS_DA_JANELA * PAGINA <= abi::PASSO as usize);
 
 fn endereco_do_anexo(processo: usize) -> u64 {
     abi::ANEXOS + processo as u64 * abi::PASSO
@@ -63,9 +104,23 @@ fn programa(n: u64) -> Option<&'static Programa> {
         programa::TEXTO => &cenario::TEXTO,
         programa::PLANILHA => &cenario::PLANILHA,
         programa::CALCULADORA => &cenario::CALCULADORA,
-        programa::SEGURANCA => &cenario::SEGURANCA,
+        programa::TERMINAL => &cenario::TERMINAL,
+        programa::VIGIA => &cenario::VIGIA,
         _ => return None,
     })
+}
+
+/// Separa largura e altura, que vêm juntas em um argumento.
+fn par(n: u64) -> (u32, u32) {
+    ((n >> 32) as u32, n as u32)
+}
+
+fn junto((l, a): (u32, u32)) -> u32 {
+    l << 16 | a
+}
+
+fn cabe((l, a): (u32, u32), menor: (u32, u32)) -> bool {
+    (menor.0..=abi::MAIOR.0).contains(&l) && (menor.1..=abi::MAIOR.1).contains(&a)
 }
 
 impl Sistema {
@@ -76,9 +131,17 @@ impl Sistema {
         entrada: Entrada,
         gavetas: Result<Gavetas<Ide>, Falha>,
         passagem: Option<Passagem>,
+        visitas: Option<Ide>,
     ) -> Result<(), Erro> {
-        for o in [TELA, JANELAS, GAVETAS_DO_TEXTO, GAVETAS_DA_PLANILHA, LABORATORIO, SAIDA] {
-            self.criar_objeto(o, "", Tipo::Comum, Rotulo::LIMPO, b"")?;
+        for (o, nome) in OBJETOS {
+            self.criar_objeto(o, nome, Tipo::Comum, Rotulo::LIMPO, b"")?;
+        }
+        // Os invasores do boot já foram conferidos e não são novidade para a pessoa.
+        self.vigia = vigia::Motor::novo();
+        let mut visitas = Visitas::novas(visitas);
+        let mut gavetas = gavetas;
+        if let Ok(g) = gavetas.as_mut() {
+            visitas.lembrar_regras(g);
         }
         self.mesa = Some(Mesa {
             video,
@@ -86,15 +149,19 @@ impl Sistema {
             gavetas,
             passagem,
             processo: None,
-            anexos: [None; MAX_PROCESSOS],
+            anexos: [false; MAX_PROCESSOS],
             quedas: 0,
             hora: (0, 0),
             mostrou: false,
+            cano: Cano::VAZIO,
+            briga: Briga::default(),
+            visitas,
         });
         self.iniciar_mesa()?;
         let (mut consultado, mut hora_em) = (0, 0);
         loop {
             self.rodada();
+            self.receber_visita();
             if self.pulsos != consultado {
                 consultado = self.pulsos;
                 self.colher_entrada();
@@ -124,17 +191,23 @@ impl Sistema {
         vaga.fila.por([evento::HORA, hora.0, hora.1, 0]);
         // Depois de uma queda, os programas continuam abertos: a nova área os reencontra.
         for i in 0..MAX_PROCESSOS {
-            if let Some((aviso, pedido)) = self.processos[i].as_ref().and_then(|q| Some((aviso_de_janela(q)?, aviso_de_pedido(q)))) {
-                self.avisar_mesa(aviso);
-                pedido.into_iter().for_each(|e| self.avisar_mesa(e));
+            if let Some(avisos) = self.processos[i].as_ref().map(|q| [aviso_de_janela(q), aviso_de_pedido(q)]) {
+                avisos.into_iter().flatten().for_each(|e| self.avisar_mesa(e));
             }
         }
         Ok(())
     }
 
-    fn avisar_mesa(&mut self, e: [u32; 4]) {
+    pub fn avisar_mesa(&mut self, e: [u32; 4]) {
         let p = self.mesa.as_ref().and_then(|m| m.processo);
         if let Some(q) = p.and_then(|p| self.processos[p.0 as usize].as_mut()) {
+            q.fila.por(e);
+        }
+    }
+
+    /// Entrega um evento a um programa com janela, se ele estiver aberto.
+    pub fn avisar_programa(&mut self, n: u64, e: [u32; 4]) {
+        if let Some(q) = self.processos.iter_mut().flatten().find(|q| q.papel == Papel::Aplicativo(n)) {
             q.fila.por(e);
         }
     }
@@ -154,37 +227,62 @@ impl Sistema {
         }
     }
 
+    /// Conta um incidente à pessoa e ao Windows, que pode repassá-lo ao Wazuh.
+    pub fn alertar(&mut self, i: &Incidente, de_teste: bool) {
+        let reacao = nome_da_reacao(i.reacao);
+        let (quem, teste) = (i.quem, if de_teste { "teste" } else { "real" });
+        if let Some(p) = self.mesa.as_mut().and_then(|m| m.passagem.as_mut()) {
+            p.contar(format_args!(
+                "ALERTA\t{}\t{}\t{}\t{teste}\t{}\t{reacao}\t{}\t{}",
+                i.numero, i.gravidade, i.tecnica, i.sinais, quem.texto(), i.titulo
+            ));
+        }
+        let _ = writeln!(Serial, "VIGIA: {} ({}, {}). Reação: {reacao}.", i.titulo, quem.texto(), i.tecnica);
+        if !de_teste {
+            self.avisar_mesa([evento::ALERTA, i.numero, i.gravidade as u32, 0]);
+        }
+        self.avisar_programa(programa::VIGIA, [evento::ALERTA, i.numero, i.gravidade as u32, 0]);
+    }
+
     /// Cuida do que sobra de um processo que terminou com a área de trabalho aberta.
-    pub fn despedir(&mut self, p: &mut EmExecucao, fim: Fim) {
+    pub fn despedir(&mut self, p: &mut EmExecucao, fim: Fim, incidente: Option<Incidente>) {
         let i = p.id.0 as usize;
+        if let Some(incidente) = incidente {
+            self.alertar(&incidente, matches!(p.papel, Papel::Invasor(_)));
+        }
         match p.papel {
             Papel::Invasor(n) => {
                 let (contido, miragem) = cenario::julgar(self, n, p.id);
-                let certo = contido && miragem && cenario::intacto(self);
-                let painel = Papel::Aplicativo(programa::SEGURANCA);
-                if let Some(q) = self.processos.iter_mut().flatten().find(|q| q.papel == painel) {
-                    q.fila.por([evento::RESULTADO, n as u32, certo as u32, 0]);
-                }
+                let visto = incidente.is_some();
+                let certo = contido && miragem && visto && cenario::intacto(self) && self.documentos_intactos(n);
+                self.contar_resultado(n, certo);
             }
-            Papel::Aplicativo(_) => {
+            Papel::Aplicativo(n) => {
                 let falhou = !matches!(fim, Fim::Saiu(abi::saida::CERTO) | Fim::Encerrado);
                 if falhou {
                     let _ = writeln!(Serial, "programa {i} caiu: {fim:x?}");
                 }
+                if n == programa::TERMINAL {
+                    let comandos = self.processos.iter_mut().flatten().filter(|q| matches!(q.papel, Papel::Comando(_)));
+                    comandos.for_each(|q| q.condenado = true);
+                }
                 let Some(m) = self.mesa.as_mut() else { return };
                 // A área de trabalho pode estar desenhando esta janela agora: a imagem passa a
                 // ser dela, que a devolve quando souber que o programa terminou.
-                if let Some(paginas) = m.anexos[i] {
+                if m.anexos[i] {
                     if let Some(mesa) = m.processo.and_then(|d| self.processos[d.0 as usize].as_mut()) {
-                        mesa.mapa.herdar(&mut p.mapa, abi::SUPERFICIE, endereco_do_anexo(i), paginas);
+                        mesa.mapa.herdar(&mut p.mapa, abi::SUPERFICIE, endereco_do_anexo(i), PAGINAS_DA_JANELA);
                     }
                 }
-                self.avisar_mesa([evento::TERMINOU, i as u32, falhou as u32, 0]);
+                let como = if fim == Fim::Vigia { 2 } else { falhou as u32 };
+                self.avisar_mesa([evento::TERMINOU, i as u32, como, 0]);
             }
+            Papel::Comando(_) => self.comando_terminou(fim),
+            Papel::Cela => self.visita_terminou(p.id, fim),
             Papel::Mesa => {
                 let Some(m) = self.mesa.as_mut() else { return };
                 m.processo = None;
-                m.anexos = [None; MAX_PROCESSOS];
+                m.anexos = [false; MAX_PROCESSOS];
                 m.quedas += 1;
                 let _ = writeln!(Serial, "MESA: caiu ({fim:x?}). Levantando outra.");
                 assert!(m.quedas <= QUEDAS, "a área de trabalho não para em pé");
@@ -194,45 +292,133 @@ impl Sistema {
         }
     }
 
+    // Ataques de teste.
+
+    fn comecar_briga(&mut self, n: u64) -> Result<(), Recusa> {
+        let todos = n == abi::TODOS;
+        let m = self.mesa.as_mut().ok_or(Recusa::Negado)?;
+        if m.briga.correndo || !todos && n >= abi::ATAQUES as u64 {
+            return Err(Recusa::Negado);
+        }
+        m.briga = Briga { proximo: todos.then_some(1), correndo: true, contidos: 0, escaparam: 0 };
+        self.soltar(if todos { 0 } else { n });
+        Ok(())
+    }
+
+    fn soltar(&mut self, n: u64) {
+        self.esquecer_miragens();
+        let solto = if n == abi::ataque::SEQUESTRAR {
+            self.escrever_documentos().and_then(|()| cenario::dar_gavetas(self, GAVETAS_DE_TESTE))
+        } else {
+            cenario::soltar(self, n)
+        };
+        if let Err(motivo) = solto {
+            let _ = writeln!(Serial, "ataque {n} não foi solto: {motivo}");
+            // Sem disco, não há documentos para sequestrar: a prova fica de fora da conta.
+            self.avisar_programa(programa::VIGIA, [evento::RESULTADO, n as u32, 2, 0]);
+            self.proximo_ataque();
+        }
+    }
+
+    fn contar_resultado(&mut self, n: u64, certo: bool) {
+        self.avisar_programa(programa::VIGIA, [evento::RESULTADO, n as u32, certo as u32, 0]);
+        if let Some(m) = self.mesa.as_mut() {
+            if certo { m.briga.contidos += 1 } else { m.briga.escaparam += 1 }
+        }
+        self.proximo_ataque();
+    }
+
+    fn proximo_ataque(&mut self) {
+        let Some(m) = self.mesa.as_mut() else { return };
+        match m.briga.proximo.filter(|n| *n < abi::ATAQUES as u64) {
+            Some(n) => {
+                m.briga.proximo = Some(n + 1);
+                self.soltar(n);
+            }
+            None => m.briga.correndo = false,
+        }
+    }
+
+    /// Enche as gavetas de teste com documentos de mentira.
+    fn escrever_documentos(&mut self) -> Result<(), &'static str> {
+        let g = self.mesa.as_mut().and_then(|m| m.gavetas.as_mut().ok()).ok_or("sem disco")?;
+        for n in 0..abi::GAVETAS_POR_PROGRAMA {
+            let texto = documento_de_mentira(n);
+            g.gravar(inicio_das_gavetas(GAVETAS_DE_TESTE) + n, texto.texto().as_bytes(), &mut EntropiaCpu::nova())
+                .map_err(|_| "o disco falhou")?;
+        }
+        Ok(())
+    }
+
+    /// Depois do sequestro, tudo precisa ter voltado.
+    fn documentos_intactos(&mut self, n: u64) -> bool {
+        if n != abi::ataque::SEQUESTRAR {
+            return true;
+        }
+        let Ok(g) = self.gavetas() else { return false };
+        let mut dados = [0; CAPACIDADE];
+        let certo = (0..abi::GAVETAS_POR_PROGRAMA).all(|n| {
+            let lido = g.ler(inicio_das_gavetas(GAVETAS_DE_TESTE) + n, &mut dados);
+            lido.is_ok_and(|t| dados[..t] == *documento_de_mentira(n).texto().as_bytes())
+        });
+        if !certo {
+            let _ = writeln!(Serial, "[FALHOU] Um documento sequestrado não voltou");
+        }
+        certo
+    }
+
+    // Chamadas.
+
     pub fn chamada_da_mesa(&mut self, p: &mut EmExecucao, numero: u64, [a, b, c]: [u64; 3]) -> Result<Rumo, Recusa> {
         let id = p.id;
         let resposta = match numero {
             abi::JANELA => {
                 self.autorizar(id, a, JANELAS)?;
-                self.abrir_janela(p, b, c)?
+                self.abrir_janela(p, par(b), par(c))?
             }
             abi::ATUALIZAR => {
                 self.autorizar(id, a, JANELAS)?;
-                p.janela.ok_or(Recusa::Negado)?;
-                self.avisar_mesa([evento::ATUALIZOU, id.0 as u32, 0, 0]);
+                let [tamanho, _] = p.janela.ok_or(Recusa::Negado)?;
+                let (l, a) = par(b);
+                let pintado = junto((l.min(tamanho.0), a.min(tamanho.1)));
+                self.avisar_mesa([evento::ATUALIZOU, id.0 as u32, pintado, 0]);
                 0
             }
             abi::EVENTO => {
-                let tem_fila = p.papel == Papel::Mesa || p.janela.is_some();
-                if !tem_fila || !p.mapa.acessivel(a, 16, true) {
+                let tem_fila = p.janela.is_some() || matches!(p.papel, Papel::Mesa | Papel::Comando(_));
+                if !tem_fila {
                     return Err(Recusa::Negado);
+                }
+                if !p.mapa.acessivel(a, 16, true) {
+                    return Err(Recusa::Ponteiro);
                 }
                 let prazo = if b == SEM_PRAZO { b } else { self.pulsos.saturating_add(b) };
                 p.espera = Espera::Evento { destino: a, prazo };
                 return Ok(Rumo::PassarAVez);
             }
             abi::ABRIR => {
-                let n = self.gaveta(id, a, b)?;
+                let n = self.gaveta(p, a, b, Direitos::LER)?;
                 let mut dados = [0; CAPACIDADE];
                 match self.gavetas()?.ler(n, &mut dados) {
-                    Ok(tamanho) if p.mapa.copiar_para(c, &dados) => tamanho as u64,
-                    Err(Falha::Adulterado) => abi::ADULTERADA,
-                    _ => return Err(Recusa::Negado),
+                    Ok(_) if !p.mapa.copiar_para(c, &dados) => return Err(Recusa::Ponteiro),
+                    Ok(tamanho) => tamanho as u64,
+                    Err(Falha::Adulterado) => {
+                        let quem = vigia::Nome::novo(Frase::<32>::de(format_args!("gaveta {n}")).texto());
+                        let incidente = self.vigia.avulso(quem, Sinal::DiscoAlterado, self.pulsos);
+                        self.alertar(&incidente, false);
+                        abi::ADULTERADA
+                    }
+                    Err(_) => return Err(Recusa::Negado),
                 }
             }
             abi::GRAVAR => {
-                let n = self.gaveta(id, a, b >> 32)?;
+                let n = self.gaveta(p, a, b >> 32, Direitos::ESCREVER)?;
                 let mut dados = [0; CAPACIDADE];
-                let dados = dados.get_mut(..(b & 0xFFFF_FFFF) as usize).ok_or(Recusa::Negado)?;
+                let dados = dados.get_mut(..(b & 0xFFFF_FFFF) as usize).ok_or(Recusa::Ponteiro)?;
                 if !p.mapa.copiar_de(c, dados) {
-                    return Err(Recusa::Negado);
+                    return Err(Recusa::Ponteiro);
                 }
-                self.gavetas()?.gravar(n, dados, &mut EntropiaCpu::nova()).map_err(|_| Recusa::Negado)?;
+                self.gravar_vigiado(id, n, dados)?;
                 0
             }
             abi::EXPORTAR => {
@@ -240,8 +426,11 @@ impl Sistema {
                 let (tipo, tamanho) = (b >> 32, (b & 0xFFFF_FFFF) as usize);
                 let valido = matches!(tipo, abi::PDF | abi::CSV) && (1..=abi::EXPORTACAO_MAXIMA).contains(&tamanho);
                 let tem_passagem = self.mesa.as_ref().is_some_and(|m| m.passagem.is_some());
-                if !valido || !tem_passagem || !p.mapa.acessivel(c, tamanho, false) {
+                if !valido || !tem_passagem {
                     return Err(Recusa::Negado);
+                }
+                if !p.mapa.acessivel(c, tamanho, false) {
+                    return Err(Recusa::Ponteiro);
                 }
                 // Parado até a resposta: não há como trocar o conteúdo depois do "sim".
                 p.espera = Espera::Exportacao { tipo, origem: c, tamanho };
@@ -250,20 +439,44 @@ impl Sistema {
             }
             abi::SOLTAR => {
                 self.autorizar(id, a, LABORATORIO)?;
-                if b >= abi::ATAQUES as u64 {
-                    return Err(Recusa::Negado);
-                }
-                self.esquecer_miragens();
-                cenario::soltar(self, b).map_err(|_| Recusa::Negado)?;
+                self.comecar_briga(b)?;
                 0
             }
             abi::DESCREVER => {
                 self.autorizar(id, a, LABORATORIO)?;
                 let texto = self.descrever(b).ok_or(Recusa::Negado)?;
-                if !p.mapa.copiar_para(c, texto.texto().as_bytes()) {
-                    return Err(Recusa::Negado);
-                }
-                texto.texto().len() as u64
+                devolver_texto(p, c, texto.texto())?
+            }
+            abi::VIGIAR => {
+                self.autorizar(id, a, VIGIA)?;
+                let texto = self.relatar(b);
+                devolver_texto(p, c, texto.texto())?
+            }
+            abi::MOSTRAR_PASTA => {
+                self.autorizar(id, a, PASTA)?;
+                let passagem = self.mesa.as_mut().and_then(|m| m.passagem.as_mut());
+                passagem.ok_or(Recusa::Negado)?.contar(format_args!("PASTA"));
+                0
+            }
+            abi::EXECUTAR => {
+                self.autorizar(id, a, TERMINAL)?;
+                self.executar_comando(p, b, c)?
+            }
+            abi::OUVIR => {
+                self.autorizar(id, a, TERMINAL)?;
+                self.ouvir_comando(p, b, c)?
+            }
+            abi::DIZER => {
+                self.autorizar(id, a, RESPOSTA)?;
+                self.dizer_ao_terminal(p, b, c)?
+            }
+            abi::LAUDAR => {
+                self.autorizar(id, a, LAUDO)?;
+                self.receber_laudo(p, b)?
+            }
+            abi::INICIAR if self.tem(id, a, LANCADOR) => {
+                self.autorizar(id, a, LANCADOR)?;
+                self.iniciar_programa(b)?
             }
             _ => {
                 self.autorizar(id, a, TELA)?;
@@ -279,30 +492,45 @@ impl Sistema {
         let i = usize::try_from(b).ok().filter(|i| *i < MAX_PROCESSOS).unwrap_or(0);
         match numero {
             abi::ANEXAR => {
-                let alvo = self.processos[i].as_ref().ok_or(Recusa::Negado)?;
-                let paginas = paginas_da_janela(alvo.janela.ok_or(Recusa::Negado)?);
+                let alvo = self.processos[i].as_ref().filter(|q| q.janela.is_some()).ok_or(Recusa::Negado)?;
                 let mesa = self.mesa.as_mut().ok_or(Recusa::Negado)?;
-                if mesa.anexos[i].is_some() {
+                if mesa.anexos[i] {
                     return Err(Recusa::Negado);
                 }
                 p.mapa
-                    .emprestar(&mut self.quadros, &alvo.mapa, abi::SUPERFICIE, endereco_do_anexo(i), paginas)
+                    .emprestar(&mut self.quadros, &alvo.mapa, abi::SUPERFICIE, endereco_do_anexo(i), PAGINAS_DA_JANELA)
                     // Um empréstimo pela metade não tem conserto: recomeça com outra mesa.
                     .map_err(|_| Recusa::Fatal(Fim::Encerrado))?;
-                mesa.anexos[i] = Some(paginas);
+                mesa.anexos[i] = true;
                 Ok(endereco_do_anexo(i))
             }
             abi::ENVIAR => {
                 let mut bytes = [0; 16];
                 if !p.mapa.copiar_de(c, &mut bytes) {
-                    return Err(Recusa::Negado);
+                    return Err(Recusa::Ponteiro);
                 }
                 let e = [0, 1, 2, 3].map(|i| u32::from_le_bytes(bytes.as_chunks::<4>().0[i]));
-                let permitido = matches!(e[0], evento::TECLA | evento::CLIQUE | evento::RODA | evento::FECHAR);
+                let permitido = matches!(
+                    e[0],
+                    evento::TECLA | evento::CLIQUE | evento::RODA | evento::FECHAR | evento::MOVEU
+                );
                 let alvo = self.processos[i].as_mut().filter(|q| permitido && q.janela.is_some());
-                alvo.ok_or(Recusa::Negado)?.fila.por(e);
+                let alvo = alvo.ok_or(Recusa::Negado)?;
+                alvo.enter |= e[0] == evento::TECLA && e[1] == abi::tecla::ENTER;
+                alvo.fila.por(e);
                 Ok(0)
             }
+            abi::REDIMENSIONAR => {
+                let alvo = self.processos[i].as_mut().ok_or(Recusa::Negado)?;
+                let [tamanho, menor] = alvo.janela.as_mut().ok_or(Recusa::Negado)?;
+                if !cabe(par(c), *menor) {
+                    return Err(Recusa::Negado);
+                }
+                *tamanho = par(c);
+                alvo.fila.por([evento::TAMANHO, tamanho.0, tamanho.1, 0]);
+                Ok(0)
+            }
+            abi::AGORA => Ok(self.pulsos),
             abi::MOSTRAR => self.mostrar_trecho(p, (b >> 32, b & 0xFFFF_FFFF), (c >> 32, c & 0xFFFF_FFFF)),
             abi::INICIAR => self.iniciar_programa(b),
             abi::ENCERRAR => {
@@ -311,8 +539,8 @@ impl Sistema {
                         return Err(Recusa::Negado);
                     }
                     q.condenado = true;
-                } else if let Some(paginas) = self.mesa.as_mut().and_then(|m| m.anexos[i].take()) {
-                    p.mapa.descartar(&mut self.quadros, endereco_do_anexo(i), paginas);
+                } else if self.mesa.as_mut().is_some_and(|m| core::mem::take(&mut m.anexos[i])) {
+                    p.mapa.descartar(&mut self.quadros, endereco_do_anexo(i), PAGINAS_DA_JANELA);
                 }
                 Ok(0)
             }
@@ -342,42 +570,30 @@ impl Sistema {
         }
     }
 
-    fn abrir_janela(&mut self, p: &mut EmExecucao, largura: u64, altura: u64) -> Result<u64, Recusa> {
+    fn abrir_janela(&mut self, p: &mut EmExecucao, tamanho: (u32, u32), menor: (u32, u32)) -> Result<u64, Recusa> {
         let Papel::Aplicativo(programa) = p.papel else { return Err(Recusa::Negado) };
-        let (maior_l, maior_a) = abi::JANELA_MAXIMA;
-        let cabe = (64..=maior_l as u64).contains(&largura) && (64..=maior_a as u64).contains(&altura);
-        if !cabe || p.janela.is_some() {
+        if !cabe(tamanho, menor) || !cabe(menor, (64, 64)) || p.janela.is_some() {
             return Err(Recusa::Negado);
         }
-        let tamanho = (largura as u32, altura as u32);
         p.mapa
-            .mapear_usuario(&mut self.quadros, abi::SUPERFICIE, paginas_da_janela(tamanho), Permissao::Escrita, &[])
+            .mapear_usuario(&mut self.quadros, abi::SUPERFICIE, PAGINAS_DA_JANELA, Permissao::Escrita, &[])
             .map_err(|_| Recusa::Negado)?;
-        p.janela = Some(tamanho);
-        self.avisar_mesa([evento::JANELA, p.id.0 as u32, programa as u32, tamanho.0 << 16 | tamanho.1]);
+        p.janela = Some([tamanho, menor]);
+        self.avisar_mesa([evento::JANELA, p.id.0 as u32 | (programa as u32) << 16, junto(tamanho), junto(menor)]);
         Ok(0)
     }
 
     fn mostrar_trecho(&mut self, p: &EmExecucao, (x, y): (u64, u64), (l, a): (u64, u64)) -> Result<u64, Recusa> {
-        const PEDACO: usize = 256;
         let mesa = self.mesa.as_mut().ok_or(Recusa::Negado)?;
         let (largura, altura) = mesa.video.tamanho();
         if x + l > largura as u64 || y + a > altura as u64 {
             return Err(Recusa::Negado);
         }
+        let (x, l) = (x as usize, l as usize);
         for y in y as usize..(y + a) as usize {
-            for x0 in (x as usize..(x + l) as usize).step_by(PEDACO) {
-                let n = PEDACO.min((x + l) as usize - x0);
-                let mut bytes = [0; PEDACO * 4];
-                let origem = abi::TELA + ((y * largura + x0) * 4) as u64;
-                if !p.mapa.copiar_de(origem, &mut bytes[..n * 4]) {
-                    return Err(Recusa::Negado);
-                }
-                let mut pontos = [0; PEDACO];
-                for (ponto, b) in pontos.iter_mut().zip(bytes.as_chunks::<4>().0) {
-                    *ponto = u32::from_le_bytes(*b);
-                }
-                mesa.video.mostrar_linha(x0, y, &pontos[..n]);
+            let origem = abi::TELA + ((y * largura + x) * 4) as u64;
+            if !p.mapa.percorrer(origem, l, |n, pontos| mesa.video.mostrar_linha(x + n, y, pontos)) {
+                return Err(Recusa::Ponteiro);
             }
         }
         if !mesa.mostrou {
@@ -401,15 +617,17 @@ impl Sistema {
             return Err(Recusa::Negado);
         }
         let p = self.novo_processo()?;
-        let mut dar = |o| self.conceder(p, o, Direitos::ESCREVER);
+        let ler_e_escrever = Direitos::LER.mais(Direitos::ESCREVER);
+        let mut dar = |o| self.conceder(p, o, if o == GAVETAS_DO_TEXTO || o == GAVETAS_DA_PLANILHA { ler_e_escrever } else { Direitos::ESCREVER });
         let janela = dar(JANELAS)?;
-        let (extra, saida) = match n {
-            programa::TEXTO => (dar(GAVETAS_DO_TEXTO)?, dar(SAIDA)?),
-            programa::PLANILHA => (dar(GAVETAS_DA_PLANILHA)?, dar(SAIDA)?),
-            programa::SEGURANCA => (dar(LABORATORIO)?, 0),
-            _ => (0, 0),
+        let extras = match n {
+            programa::TEXTO => [dar(GAVETAS_DO_TEXTO)?, dar(SAIDA)?, 0],
+            programa::PLANILHA => [dar(GAVETAS_DA_PLANILHA)?, dar(SAIDA)?, 0],
+            programa::TERMINAL => [dar(TERMINAL)?, 0, 0],
+            programa::VIGIA => [dar(LABORATORIO)?, dar(VIGIA)?, dar(PASTA)?],
+            _ => [0; 3],
         };
-        if let Err(e) = self.carregar(p, papel, programa, [janela, extra, saida, 0, 0, 0]) {
+        if let Err(e) = self.carregar(p, papel, programa, [janela, extras[0], extras[1], extras[2], 0, 0]) {
             let _ = writeln!(Serial, "programa {n} não abriu: {e:?}");
             self.desistir(p);
             return Err(Recusa::Negado);
@@ -418,17 +636,42 @@ impl Sistema {
     }
 
     /// Número real de uma gaveta. Cada programa só alcança as suas.
-    fn gaveta(&mut self, p: Processo, h: u64, n: u64) -> Result<usize, Recusa> {
+    fn gaveta(&mut self, p: &EmExecucao, h: u64, n: u64, d: Direitos) -> Result<usize, Recusa> {
         let n = usize::try_from(n).ok().filter(|n| *n < abi::GAVETAS_POR_PROGRAMA).ok_or(Recusa::Negado)?;
-        if self.autorizar(p, h, GAVETAS_DO_TEXTO).is_ok() {
-            Ok(n)
-        } else {
-            self.autorizar(p, h, GAVETAS_DA_PLANILHA).map(|()| abi::GAVETAS_POR_PROGRAMA + n)
+        let grupos = [GAVETAS_DO_TEXTO, GAVETAS_DA_PLANILHA, GAVETAS_DE_TESTE];
+        let grupo = grupos.into_iter().find(|o| self.tem(p.id, h, *o)).unwrap_or(GAVETAS_DO_TEXTO);
+        self.autorizar_com(p.id, h, grupo, d)?;
+        let n = inicio_das_gavetas(grupo) + n;
+        if p.gaveta_unica.is_some_and(|unica| unica != n) {
+            self.notar(p.id, Sinal::AcessoNegado);
+            return Err(Recusa::Negado);
         }
+        Ok(n)
     }
 
     fn gavetas(&mut self) -> Result<&mut Gavetas<Ide>, Recusa> {
         self.mesa.as_mut().and_then(|m| m.gavetas.as_mut().ok()).ok_or(Recusa::Negado)
+    }
+
+    /// Grava uma gaveta, a menos que o Vigia reconheça um sequestro de documentos. Nesse caso,
+    /// as gavetas já trocadas voltam à versão anterior.
+    fn gravar_vigiado(&mut self, p: Processo, n: usize, dados: &[u8]) -> Result<(), Recusa> {
+        let mut antes = [0; CAPACIDADE];
+        let tamanho = self.gavetas()?.ler(n, &mut antes).unwrap_or(0);
+        let i = p.0 as usize;
+        if troca_radical(&antes[..tamanho], dados)
+            && self.vigia.sinal(i, Sinal::TrocaRadical(n), self.pulsos) == Reacao::Desfazer
+        {
+            self.sentenca = true;
+            let mut trocadas = [None; 8];
+            trocadas.iter_mut().zip(self.vigia.trocadas(i).filter(|g| *g != n)).for_each(|(v, g)| *v = Some(g));
+            for g in trocadas.into_iter().flatten() {
+                let voltou = self.gavetas()?.restaurar(g, &mut EntropiaCpu::nova()).is_ok();
+                let _ = writeln!(Serial, "VIGIA: gaveta {g} {}", if voltou { "voltou ao que era" } else { "NÃO VOLTOU" });
+            }
+            return Err(Recusa::Negado);
+        }
+        self.gavetas()?.gravar(n, dados, &mut EntropiaCpu::nova()).map_err(|_| Recusa::Negado)
     }
 
     fn descrever(&self, n: u64) -> Option<Frase<{ abi::MENSAGEM }>> {
@@ -446,14 +689,80 @@ impl Sistema {
         };
         Some(f)
     }
+
+    /// Texto de [`abi::VIGIAR`], com um campo por linha. Vazio se não houver nada na posição.
+    fn relatar(&self, pergunta: u64) -> Frase<{ abi::FICHA }> {
+        let (mut f, n) = (Frase::nova(), (pergunta & 0xFFFF_FFFF) as usize);
+        let Some(m) = &self.mesa else { return f };
+        let _ = match pergunta & !0xFFFF_FFFF {
+            abi::assunto::RESUMO => {
+                let b = &m.briga;
+                let (total, exames) = (self.vigia.total(), m.visitas.total());
+                let r = m.visitas.regras();
+                write!(
+                    f, "{total}\n{exames}\n{}\n{}\n{}\n{}\n{}\n{}",
+                    b.contidos, b.escaparam, b.correndo as u8, r.versao, r.data, r.iter().count()
+                )
+            }
+            abi::assunto::INCIDENTE => match self.vigia.incidentes().nth(n) {
+                Some(i) => write!(
+                    f, "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+                    i.numero, i.gravidade, i.tecnica, i.quem.texto(), i.titulo, i.sinais, nome_da_reacao(i.reacao),
+                    (self.pulsos - i.quando) / 200
+                ),
+                None => Ok(()),
+            },
+            abi::assunto::LAUDO => m.visitas.descrever(n, &mut f),
+            abi::assunto::PROCESSO => match self.processos.get(n).and_then(|q| q.as_ref()) {
+                Some(q) => {
+                    let _ = writeln!(f, "{}", q.papel.nome());
+                    self.acessos(q.id).enumerate().try_for_each(|(i, (nome, d))| {
+                        let so_ler = if d == Direitos::LER { " (so ler)" } else { "" };
+                        write!(f, "{}{}{so_ler}", if i == 0 { "" } else { ", " }, nome.texto())
+                    })
+                }
+                None => Ok(()),
+            },
+            _ => Ok(()),
+        };
+        f
+    }
 }
 
-const _: () = assert!(CAPACIDADE == abi::GAVETA && 2 * abi::GAVETAS_POR_PROGRAMA <= gaveta::GAVETAS);
+fn nome_da_reacao(r: Reacao) -> &'static str {
+    match r {
+        Reacao::Nada => "o kernel já tinha barrado",
+        Reacao::Avisar => "avisei você",
+        Reacao::Quarentena => "mandei para a quarentena",
+        Reacao::Encerrar => "encerrei o programa",
+        Reacao::Desfazer => "encerrei e desfiz o estrago",
+    }
+}
+
+fn devolver_texto(p: &mut EmExecucao, destino: u64, texto: &str) -> Result<u64, Recusa> {
+    if p.mapa.copiar_para(destino, texto.as_bytes()) { Ok(texto.len() as u64) } else { Err(Recusa::Ponteiro) }
+}
+
+pub fn inicio_das_gavetas(grupo: Objeto) -> usize {
+    abi::GAVETAS_POR_PROGRAMA * match grupo {
+        GAVETAS_DO_TEXTO => 0,
+        GAVETAS_DA_PLANILHA => 1,
+        _ => 2,
+    }
+}
+
+/// Depois das gavetas dos programas: nenhum deles alcança esta.
+pub const GAVETA_DAS_REGRAS: usize = 3 * abi::GAVETAS_POR_PROGRAMA;
+const _: () = assert!(CAPACIDADE == abi::GAVETA && GAVETA_DAS_REGRAS < gaveta::GAVETAS);
+
+fn documento_de_mentira(n: usize) -> Frase<96> {
+    Frase::de(format_args!("Documento de mentira {n}: aqui estaria a foto do pavê da família, sem cópia nenhuma."))
+}
 
 fn aviso_de_janela(q: &EmExecucao) -> Option<[u32; 4]> {
     let Papel::Aplicativo(programa) = q.papel else { return None };
-    let (l, a) = q.janela?;
-    Some([evento::JANELA, q.id.0 as u32, programa as u32, l << 16 | a])
+    let [tamanho, menor] = q.janela?;
+    Some([evento::JANELA, q.id.0 as u32 | (programa as u32) << 16, junto(tamanho), junto(menor)])
 }
 
 fn aviso_de_pedido(q: &EmExecucao) -> Option<[u32; 4]> {

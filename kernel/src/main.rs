@@ -3,6 +3,7 @@
 #![no_main]
 
 mod cenario;
+mod comando;
 mod cpu;
 mod descritores;
 mod disco;
@@ -17,13 +18,14 @@ mod relogio;
 mod serial;
 mod tela;
 mod uefi;
+mod visita;
 
 use core::cell::UnsafeCell;
 use core::fmt::Write;
 use core::panic::PanicInfo;
 
 use cpu::EntropiaCpu;
-use disco::Ide;
+use disco::{Ide, Unidade};
 use entrada::Entrada;
 use gaveta::{Falha, Gavetas};
 use memoria::{Mapa, Permissao, Quadros};
@@ -114,7 +116,8 @@ extern "sysv64" fn principal() -> ! {
         Ok(r) => {
             ok.linha(r.memoria, "Memória: cada um no seu quadrado", "O isolamento de memória falhou");
             ok.linha(r.honestos, "Honestos: trabalharam em paz no meio do caos", "Um programa honesto foi afetado");
-            ok.linha(r.invasores, "Invasores: 19 entraram, nenhum levou nada", "Um invasor não foi contido");
+            ok.linha(r.invasores, "Invasores: 20 entraram, nenhum levou nada", "Um invasor não foi contido");
+            ok.linha(r.vigia, "Vigia: viu os 20, sem acusar um inocente", "O Vigia errou a conta");
             ok.linha(r.miragem, "Miragem: dois deles ainda acham que venceram", "A miragem não funcionou");
         }
         Err(motivo) => ok.linha(false, "", motivo),
@@ -132,9 +135,11 @@ extern "sysv64" fn principal() -> ! {
         None => (None, None, Leiaute::Abnt2),
     };
     let entrada = Entrada::nova(leiaute, video.tamanho());
-    let disco = Ide::procurar();
+    let disco = Ide::procurar(Unidade::Gavetas, gaveta::SETORES);
+    // Sem a passagem, não haveria como devolver o laudo.
+    let visitas = if passagem.is_some() { Ide::procurar(Unidade::Visitas, mesa::SETORES_DE_VISITA) } else { None };
     let achou = |a| if a { "sim" } else { "não" };
-    let _ = writeln!(Serial, "passagem: {}, disco: {}", achou(passagem.is_some()), achou(disco.is_some()));
+    let _ = writeln!(Serial, "passagem: {}, disco: {}, visitas: {}", achou(passagem.is_some()), achou(disco.is_some()), achou(visitas.is_some()));
     let gavetas = match (chave, disco) {
         (Some(chave), Some(disco)) => Gavetas::abrir(disco, &chave, &mut EntropiaCpu::nova()),
         _ => Err(Falha::Disco),
@@ -142,12 +147,12 @@ extern "sysv64" fn principal() -> ! {
     for _ in 0..SEGUNDOS_DE_RELATORIO * 100 {
         relogio::esperar_10_ms();
     }
-    let erro = sistema.abrir_mesa(video, entrada, gavetas, passagem);
+    let erro = sistema.abrir_mesa(video, entrada, gavetas, passagem, visitas);
     panic!("a área de trabalho não abriu: {erro:?}")
 }
 
 // O texto da tela cita este número.
-const _: () = assert!(cenario::INVASORES == 19);
+const _: () = assert!(cenario::INVASORES == 20);
 
 /// Troca as tabelas do firmware pelas do kernel e liga as proteções do processador.
 fn isolar(video: &Video, reserva: Regiao) -> Sistema {

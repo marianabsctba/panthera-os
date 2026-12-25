@@ -59,6 +59,11 @@ impl Contexto {
         }
     }
 
+    /// Diz se o programa ligou marcas que nenhum programa honesto usa (NT e AC).
+    pub fn marcas_estranhas(&self) -> bool {
+        self.rflags & (1 << 14 | 1 << 18) != 0
+    }
+
     /// Fixa tudo que o programa não pode escolher. `false` se não dá para continuar.
     fn preparar(&mut self) -> bool {
         const ARITMETICAS: u64 = 0xCD5;
@@ -95,7 +100,7 @@ impl<const N: usize> Pilha<N> {
     }
 }
 
-static PILHA: Pilha<{ 200 * PAGINA }> = Pilha::nova();
+static PILHA: Pilha<{ 320 * PAGINA }> = Pilha::nova();
 /// Usada nas falhas graves, inclusive quando a pilha principal estoura.
 static PILHA_DE_EMERGENCIA: Pilha<{ 9 * PAGINA }> = Pilha::nova();
 

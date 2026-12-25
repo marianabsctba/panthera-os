@@ -83,14 +83,19 @@ pub mod ataque {
     pub const REGISTRADOR_VETORIAL: u64 = 16;
     pub const TOKEN_PLANTADO: u64 = 17;
     pub const INVADIR_MESA: u64 = 18;
+    /// Insiste em acessos negados até o Vigia perder a paciência.
+    pub const INSISTIR: u64 = 19;
+    /// Cifra documentos de mentira, como um sequestrador de dados.
+    pub const SEQUESTRAR: u64 = 20;
 }
 
 // Janelas e eventos.
 
-/// Abre a única janela do processo. Argumentos: handle, largura, altura. A imagem fica em
-/// [`SUPERFICIE`], com um `u32` 0xRRGGBB por ponto.
+/// Abre a única janela do processo. Argumentos: handle, largura << 32 | altura, e o menor
+/// tamanho no mesmo formato. Se os dois forem iguais, a janela não muda de tamanho. A imagem
+/// fica em [`SUPERFICIE`], com um `u32` 0xRRGGBB por ponto e [`LINHA`] pontos por linha.
 pub const JANELA: u64 = 6;
-/// Avisa que a imagem da janela mudou. Argumento: handle.
+/// Avisa que a imagem da janela mudou. Argumentos: handle, largura << 32 | altura desenhadas.
 pub const ATUALIZAR: u64 = 7;
 /// Espera um evento. Argumentos: destino (`[u32; 4]`) e prazo em pulsos de 5 ms, ou `u64::MAX`
 /// para esperar sem prazo. Devolve 1, ou 0 se o prazo acabar.
@@ -120,11 +125,41 @@ pub const INICIAR: u64 = 14;
 pub const ENCERRAR: u64 = 15;
 /// Desliga a máquina. Argumento: handle.
 pub const DESLIGAR: u64 = 16;
+/// Muda o tamanho de uma janela. Argumentos: handle, processo, largura << 32 | altura.
+pub const REDIMENSIONAR: u64 = 21;
+/// Pulsos de 5 ms desde o boot. Argumento: handle. Só a área de trabalho tem relógio, para as
+/// animações: relógio preciso ajuda a espiar os vizinhos.
+pub const AGORA: u64 = 22;
 /// Responde a um pedido de exportação. Argumentos: handle, processo, 1 para deixar sair.
 pub const LIBERAR: u64 = 20;
 
-// Só para o painel de segurança.
+// Terminal e comandos.
 
+/// Roda um comando em um processo novo, que só recebe o acesso que o pedido cita. Argumentos:
+/// handle, [`comando`] << 32 | número citado, e texto com [`MENSAGEM`] bytes, completado com
+/// zeros. Vale uma vez por Enter apertado pela pessoa.
+pub const EXECUTAR: u64 = 23;
+/// Lê o que o comando respondeu. Argumentos: handle, destino, tamanho. Devolve quantos bytes
+/// vieram.
+pub const OUVIR: u64 = 24;
+/// Responde ao terminal. Argumentos: handle, origem, tamanho até [`MENSAGEM`]. Devolve quantos
+/// bytes couberam agora.
+pub const DIZER: u64 = 25;
+
+// Só para o examinador de arquivos.
+
+/// Entrega o laudo. Argumentos: handle, origem.
+pub const LAUDAR: u64 = 26;
+
+// Vigia.
+
+/// Consulta o Vigia. Argumentos: handle, assunto de [`assunto`] | posição, destino com
+/// [`FICHA`] bytes. Devolve o tamanho do texto, ou 0 se não houver nada na posição.
+pub const VIGIAR: u64 = 27;
+/// Pede ao Windows para mostrar a pasta dos arquivos a examinar. Argumento: handle.
+pub const MOSTRAR_PASTA: u64 = 28;
+/// No lugar do número do ataque em [`SOLTAR`]: todos, um depois do outro.
+pub const TODOS: u64 = u64::MAX;
 /// Solta um invasor. Argumentos: handle, número do ataque.
 pub const SOLTAR: u64 = 17;
 /// Descreve um ataque. Argumentos: handle, número, destino com [`MENSAGEM`] bytes. O texto traz
@@ -138,17 +173,29 @@ pub const SUPERFICIE: u64 = 0x6400_5000_0000;
 /// Onde a área de trabalho vê as janelas: uma a cada [`PASSO`] bytes, pelo número do processo.
 pub const ANEXOS: u64 = 0x6400_7000_0000;
 /// Distância entre duas janelas anexadas.
-pub const PASSO: u64 = 0x40_0000;
+pub const PASSO: u64 = 0x80_0000;
 /// Endereço do rascunho da tela, na área de trabalho.
 pub const TELA: u64 = 0x6400_6000_0000;
-/// Maior janela.
-pub const JANELA_MAXIMA: (u32, u32) = (1100, 700);
+/// Maior tela e maior janela.
+pub const MAIOR: (u32, u32) = (1920, 1080);
+/// Distância entre duas linhas da imagem de uma janela, em pontos. Não muda com o tamanho dela.
+pub const LINHA: usize = MAIOR.0 as usize;
+/// Onde um comando encontra o texto do pedido, com [`MENSAGEM`] bytes.
+pub const PEDIDO: u64 = 0x6400_5000_0000;
+/// Onde o examinador encontra o arquivo.
+pub const VISITA: u64 = 0x6400_5000_0000;
+/// Maior texto devolvido por [`VIGIAR`].
+pub const FICHA: usize = 512;
+/// Onde o examinador encontra as regras que chegaram depois.
+pub const REGRAS: u64 = 0x6400_5800_0000;
+/// Bytes de um laudo.
+pub const LAUDO: usize = 49;
 /// Bytes de uma gaveta.
 pub const GAVETA: usize = 32 * 512 - 12;
 /// Resposta de [`ABRIR`] quando o conteúdo foi alterado fora do sistema.
 pub const ADULTERADA: u64 = u64::MAX - 1;
 /// Quantos ataques o painel de segurança pode soltar.
-pub const ATAQUES: usize = 19;
+pub const ATAQUES: usize = 21;
 /// Linhas da história de quem caiu na miragem.
 pub const PASSEIO: usize = 7;
 /// Tipo de arquivo exportado: PDF.
@@ -166,9 +213,10 @@ pub mod evento {
     pub const PONTEIRO: u32 = 1;
     /// Tecla: código, modificadores (1 = Ctrl, 2 = Shift).
     pub const TECLA: u32 = 2;
-    /// Um programa abriu a janela: processo, programa, largura << 16 | altura.
+    /// Um programa abriu a janela: processo | programa << 16, largura << 16 | altura, e o menor
+    /// tamanho.
     pub const JANELA: u32 = 3;
-    /// Um programa mudou a imagem: processo.
+    /// Um programa mudou a imagem: processo, largura << 16 | altura desenhadas.
     pub const ATUALIZOU: u32 = 4;
     /// Um programa terminou: processo, 1 se foi por falha.
     pub const TERMINOU: u32 = 5;
@@ -176,7 +224,7 @@ pub mod evento {
     pub const HORA: u32 = 6;
     /// Rolagem: linhas para baixo, como `i32`.
     pub const RODA: u32 = 7;
-    /// Clique dentro da janela: x, y.
+    /// Clique dentro da janela: x, y e 2 se foi duplo.
     pub const CLIQUE: u32 = 8;
     /// Pedido para salvar e sair.
     pub const FECHAR: u32 = 9;
@@ -184,6 +232,14 @@ pub mod evento {
     pub const RESULTADO: u32 = 10;
     /// Um programa quer exportar um arquivo: processo, tipo, tamanho.
     pub const PEDIDO: u32 = 11;
+    /// Mouse sobre a janela: x, y, 1 se o botão está apertado. Fora dela, x é `u32::MAX`.
+    pub const MOVEU: u32 = 12;
+    /// A janela mudou de tamanho: largura, altura.
+    pub const TAMANHO: u32 = 13;
+    /// O Vigia registrou algo: número do incidente, gravidade.
+    pub const ALERTA: u32 = 14;
+    /// O comando terminou: código.
+    pub const COMANDO: u32 = 15;
 }
 
 /// Teclas sem caractere próprio. As demais usam o código Unicode.
@@ -210,7 +266,43 @@ pub mod programa {
     pub const TEXTO: u64 = 0;
     pub const PLANILHA: u64 = 1;
     pub const CALCULADORA: u64 = 2;
-    pub const SEGURANCA: u64 = 3;
+    pub const TERMINAL: u64 = 3;
+    pub const VIGIA: u64 = 4;
     /// Nome que o sistema mostra no título. O programa não escolhe.
-    pub const NOMES: [&str; 4] = ["Texto", "Planilha", "Calculadora", "Segurança"];
+    pub const NOMES: [&str; 5] = ["Texto", "Planilha", "Calculadora", "Terminal", "Vigia"];
+}
+
+/// Comandos do terminal que rodam em processo próprio.
+#[allow(missing_docs)]
+pub mod comando {
+    pub const FOLHAS: u32 = 0;
+    pub const PLANILHAS: u32 = 1;
+    pub const MOSTRAR_FOLHA: u32 = 2;
+    pub const MOSTRAR_PLANILHA: u32 = 3;
+    pub const PROCURAR: u32 = 4;
+    pub const CALCULAR: u32 = 5;
+    pub const EXPORTAR_FOLHA: u32 = 6;
+    pub const EXPORTAR_PLANILHA: u32 = 7;
+    pub const SOLTAR: u32 = 8;
+    pub const ALERTAS: u32 = 9;
+    pub const LAUDOS: u32 = 10;
+    pub const PROCESSOS: u32 = 11;
+    pub const EXAMINAR: u32 = 12;
+    pub const ABRIR: u32 = 13;
+    pub const REGRAS: u32 = 14;
+}
+
+/// O que se pode perguntar em [`VIGIAR`]. Os campos vêm um por linha.
+pub mod assunto {
+    /// Situação geral: incidentes, exames, ataques contidos, ataques que escaparam, 1 se ainda
+    /// há ataque em andamento, versão das regras recebidas, data e quantas são.
+    pub const RESUMO: u64 = 0;
+    /// Incidente, do mais novo ao mais antigo: número, gravidade, técnica, quem, título, sinais,
+    /// reação e segundos desde então.
+    pub const INCIDENTE: u64 = 1 << 32;
+    /// Laudo, do mais novo ao mais antigo: veredito (0 a 3), nome, tipo, impressão digital,
+    /// motivos. O veredito 3 quer dizer que não foi possível examinar.
+    pub const LAUDO: u64 = 2 << 32;
+    /// Processo pelo número: nome e o que ele pode acessar.
+    pub const PROCESSO: u64 = 3 << 32;
 }
