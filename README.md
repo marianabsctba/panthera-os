@@ -109,6 +109,8 @@ O crate `nucleo` toma as decisões de segurança. É `no_std`, não tem dependê
 
 ### Bom humor de série
 
+![Tela de boot, com o resultado das provas](docs/tela-boot.png)
+
 A pantera faz piada na tela de boot e comenta os bastidores da miragem na porta serial. O invasor nunca lê os comentários. Quando algo falha, a mensagem é séria.
 
 ## Instalar
