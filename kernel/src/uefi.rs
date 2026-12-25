@@ -22,6 +22,8 @@ pub struct TabelaSistema {
     consoles: [Reservado; 6],
     execucao: Reservado,
     boot: *const ServicosDeBoot,
+    quantas: usize,
+    tabelas: *const (Guid, u64),
 }
 
 #[repr(C)]
@@ -53,21 +55,27 @@ const _: () = {
 };
 
 #[repr(C)]
+#[derive(PartialEq, Eq)]
 struct Guid(u32, u16, u16, [u8; 8]);
 
 const GRAFICOS: Guid =
     Guid(0x9042_A9DE, 0x23DC, 0x4A38, [0x96, 0xFB, 0x7A, 0xDE, 0xD0, 0x80, 0x51, 0x6A]);
 
+/// Tabelas de energia da máquina, na versão 2.
+const ACPI: Guid = Guid(0x8868_E871, 0xE4F1, 0x11D3, [0xBC, 0x22, 0x00, 0x80, 0xC7, 0x3C, 0x88, 0x81]);
+
 #[repr(C)]
 struct Graficos {
-    _funcoes: [Reservado; 3],
+    consultar: extern "efiapi" fn(*const Graficos, u32, *mut usize, *mut *const InfoGrafica) -> Status,
+    escolher: extern "efiapi" fn(*const Graficos, u32) -> Status,
+    _copiar: Reservado,
     modo: *const ModoGrafico,
 }
 
 #[repr(C)]
 struct ModoGrafico {
-    _quantidade: u32,
-    _atual: u32,
+    quantidade: u32,
+    atual: u32,
     info: *const InfoGrafica,
     _tamanho_info: usize,
     base: u64,
@@ -88,6 +96,7 @@ struct InfoGrafica {
 pub struct Firmware {
     imagem: Handle,
     boot: &'static ServicosDeBoot,
+    energia: u64,
     _so_neste_nucleo: PhantomData<*mut ()>,
 }
 
@@ -97,9 +106,17 @@ impl Firmware {
     pub unsafe fn novo(imagem: Handle, sistema: *const TabelaSistema) -> Self {
         // SAFETY: garantido pelo chamador; a tabela vive até `encerrar`.
         let boot = unsafe { &*(*sistema).boot };
+        // SAFETY: idem. O firmware diz quantas tabelas há.
+        let tabelas = unsafe { slice::from_raw_parts((*sistema).tabelas, (*sistema).quantas) };
+        let energia = tabelas.iter().find(|t| t.0 == ACPI).map_or(0, |t| t.1);
         // Sem isto, o firmware reinicia a máquina após cinco minutos.
         (boot.cao_de_guarda)(0, 0, 0, core::ptr::null());
-        Self { imagem, boot, _so_neste_nucleo: PhantomData }
+        Self { imagem, boot, energia, _so_neste_nucleo: PhantomData }
+    }
+
+    /// Endereço da ficha das tabelas de energia, ou zero.
+    pub fn tabelas_de_energia(&self) -> u64 {
+        self.energia
     }
 
     pub fn esperar_ms(&self, ms: usize) {
@@ -123,27 +140,40 @@ impl Firmware {
         if (self.boot.localizar_protocolo)(&GRAFICOS, null_mut(), &mut p) != SUCESSO || p.is_null() {
             return None;
         }
-        // SAFETY: o firmware devolveu um protocolo gráfico válido, e o modo não muda mais.
+        // SAFETY: o firmware devolveu um protocolo gráfico válido.
+        unsafe { escolher_modo(p.cast()) };
+        // SAFETY: idem, e o modo não muda mais.
         let (modo, info) = unsafe {
             let modo = &*(*p.cast::<Graficos>()).modo;
             (modo, &*modo.info)
         };
         let (largura, altura) = (info.largura as usize, info.altura as usize);
         let por_linha = info.pixels_por_linha as usize;
-        let pixels = largura.checked_mul(altura)?;
         let necessario = por_linha.checked_mul(altura)?.checked_mul(4)?;
+        let (inteira, alta) = (largura, altura);
+        // Tela maior do que o sistema desenha: a imagem fica no meio.
+        let (largura, altura) = (largura.min(abi::MAIOR.0 as usize), altura.min(abi::MAIOR.1 as usize));
+        let desvio = (alta - altura) / 2 * por_linha + (inteira - largura) / 2;
         let inverter = match info.formato {
             0 => true,  // RGBX
             1 => false, // BGRX
             _ => return None,
         };
-        if pixels == 0 || por_linha < largura || modo.base == 0 || necessario > modo.tamanho {
+        let pixels = largura * altura;
+        if pixels == 0 || por_linha < inteira || modo.base == 0 || necessario > modo.tamanho {
             return None;
         }
         let rascunho = self.alocar(pixels.checked_mul(4)?.div_ceil(PAGINA))?.cast::<u32>();
         // SAFETY: a região recém-alocada tem ao menos `pixels` posições e é só nossa.
         unsafe { rascunho.as_ptr().write_bytes(0, pixels) };
-        Some(Video { base: modo.base as *mut u32, rascunho, largura, altura, por_linha, inverter })
+        let inicio = modo.base as *mut u32;
+        for i in 0..por_linha * alta {
+            // SAFETY: `necessario` cabe na memória de vídeo. Apaga o que o firmware deixou em volta.
+            unsafe { inicio.add(i).write_volatile(0) };
+        }
+        // SAFETY: o desvio fica dentro da mesma área.
+        let base = unsafe { inicio.add(desvio) };
+        Some(Video { base, rascunho, largura, altura, por_linha, inverter })
     }
 
     /// Toma a máquina do firmware.
@@ -170,6 +200,37 @@ impl Firmware {
             }
         }
         Err(status)
+    }
+}
+
+/// Escolhe o maior modo que o sistema sabe desenhar, se o atual for grande demais.
+///
+/// # Safety
+/// `g` precisa ser o protocolo gráfico do firmware, ainda no comando.
+unsafe fn escolher_modo(g: *const Graficos) {
+    // SAFETY: garantido pelo chamador.
+    let (g, modo) = unsafe { (&*g, &*(*g).modo) };
+    // SAFETY: idem.
+    let info = unsafe { &*modo.info };
+    if (info.largura, info.altura) <= abi::MAIOR && info.altura <= abi::MAIOR.1 && info.formato < 2 {
+        return;
+    }
+    let mut melhor = None;
+    for n in 0..modo.quantidade {
+        let (mut tamanho, mut info) = (0, core::ptr::null());
+        if (g.consultar)(g, n, &mut tamanho, &mut info) != SUCESSO || info.is_null() {
+            continue;
+        }
+        // SAFETY: o firmware acabou de preencher a ficha deste modo.
+        let i = unsafe { &*info };
+        let cabe = i.largura <= abi::MAIOR.0 && i.altura <= abi::MAIOR.1 && i.largura >= 1024 && i.altura >= 700;
+        let area = i.largura as u64 * i.altura as u64;
+        if cabe && i.formato < 2 && melhor.is_none_or(|(a, _)| area > a) {
+            melhor = Some((area, n));
+        }
+    }
+    if let Some((_, n)) = melhor.filter(|m| m.1 != modo.atual) {
+        (g.escolher)(g, n);
     }
 }
 
@@ -200,6 +261,14 @@ impl Video {
             (self.base as u64, self.por_linha * self.altura * 4),
             (self.rascunho.as_ptr() as u64, self.largura * self.altura * 4),
         ]
+    }
+
+    /// Outra mão na mesma tela, para mostrar uma pane.
+    ///
+    /// # Safety
+    /// Só pode ser usada quando o dono original não for mais rodar.
+    pub unsafe fn copia(&self) -> Self {
+        Self { ..*self }
     }
 
     /// Quadro de rascunho, em 0xRRGGBB.

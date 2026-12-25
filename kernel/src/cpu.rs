@@ -18,13 +18,6 @@ pub fn dormir() {
     unsafe { asm!("sti", "hlt", "cli") };
 }
 
-/// Desliga a máquina, se ela for a máquina virtual para a qual o sistema foi feito.
-pub fn desligar() -> ! {
-    // SAFETY: registro de energia (PM1a_CNT) da placa q35, configurado pelo firmware em 0x600.
-    unsafe { asm!("out dx, ax", in("dx") 0x604u16, in("ax") 0x2000u16, options(nomem, nostack)) };
-    parar()
-}
-
 /// Escreve um byte em uma porta de E/S.
 ///
 /// # Safety
@@ -130,6 +123,9 @@ pub unsafe fn ativar(raiz: u64) -> Result<Protecoes, &'static str> {
     const EFER: u32 = 0xC000_0080;
     const SYSCALL: u64 = 1;
     const NXE: u64 = 1 << 11;
+    const TIPOS_DE_MEMORIA: u32 = 0x277;
+    // O padrão do processador, mas com a segunda posição juntando escritas, para o vídeo.
+    const TIPOS: u64 = 0x0007_0406_0007_0106;
 
     let maximo = __cpuid(0x8000_0000).eax;
     if maximo < 0x8000_0001 || __cpuid(0x8000_0001).edx & (1 << 20) == 0 {
@@ -158,6 +154,7 @@ pub unsafe fn ativar(raiz: u64) -> Result<Protecoes, &'static str> {
     // SAFETY: os recursos foram conferidos. Zerar DR7 desliga pontos de parada do firmware.
     unsafe {
         escrever_msr(EFER, ler_msr(EFER) & !SYSCALL | NXE);
+        escrever_msr(TIPOS_DE_MEMORIA, TIPOS);
         trocar_mapa(raiz);
         asm!("mov cr0, {}", "mov cr4, {}", "mov dr7, {}", in(reg) cr0, in(reg) cr4, in(reg) 0x400u64, options(nostack));
     }

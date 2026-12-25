@@ -13,7 +13,7 @@ use vigia::Sinal;
 
 use crate::cenario::Frase;
 use crate::cpu::EntropiaCpu;
-use crate::disco::Ide;
+use crate::disco::Armazem;
 use crate::mesa::VOZES;
 use crate::processo::{EmExecucao, Espera, Recusa, Rumo, Sistema};
 use crate::serial::Serial;
@@ -56,7 +56,7 @@ impl Estudio {
     }
 
     /// Leva ao disco o que está no balde.
-    fn despejar(&mut self, gavetas: &mut Gavetas<Ide>) -> Result<(), Falha> {
+    fn despejar(&mut self, gavetas: &mut Gavetas<Armazem>) -> Result<(), Falha> {
         let Uso::Gravando { som, .. } = &mut self.uso else { return Ok(()) };
         if self.no_balde == 0 {
             return Ok(());

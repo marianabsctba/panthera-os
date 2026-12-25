@@ -20,6 +20,8 @@ const USUARIO: u64 = 1 << 2;
 /// Bit livre para o sistema: a página é de outro processo e não é liberada com este mapa.
 const EMPRESTADA: u64 = 1 << 9;
 const SEM_CACHE: u64 = 1 << 3 | 1 << 4;
+/// Escolhe o tipo de memória que `cpu::ativar` pôs na segunda posição.
+const JUNTA_ESCRITAS: u64 = 1 << 3;
 const SEM_EXECUCAO: u64 = 1 << 63;
 const ENDERECO: u64 = 0x000F_FFFF_FFFF_F000;
 
@@ -38,6 +40,8 @@ pub enum Permissao {
     Escrita,
     Execucao,
     Dispositivo,
+    /// Memória de vídeo, em que o processador junta as escritas.
+    Video,
 }
 
 impl Permissao {
@@ -55,6 +59,7 @@ impl Permissao {
             Self::Leitura => SEM_EXECUCAO,
             Self::Escrita => ESCRITA | SEM_EXECUCAO,
             Self::Execucao => 0,
+            Self::Video => ESCRITA | JUNTA_ESCRITAS | SEM_EXECUCAO,
             Self::Dispositivo => ESCRITA | SEM_CACHE | SEM_EXECUCAO,
         }
     }
@@ -88,6 +93,16 @@ impl Quadros {
         // SAFETY: o quadro pertence à reserva e estava livre.
         unsafe { ptr::write_bytes(quadro as *mut u8, 0, PAGINA) };
         Ok(quadro)
+    }
+
+    /// Separa quadros seguidos e zerados, que não voltam mais. São para aparelhos com DMA.
+    pub fn reservar(&mut self, quantos: usize) -> Option<u64> {
+        let i = (0..=QUADROS.checked_sub(quantos)?).rev().find(|i| self.usados[*i..][..quantos].iter().all(|u| !u))?;
+        self.usados[i..][..quantos].fill(true);
+        let inicio = self.base + (i * PAGINA) as u64;
+        // SAFETY: os quadros pertencem à reserva e estavam livres.
+        unsafe { ptr::write_bytes(inicio as *mut u8, 0, quantos * PAGINA) };
+        Some(inicio)
     }
 
     /// Apaga e devolve um quadro. O próximo dono não encontra nada do anterior.

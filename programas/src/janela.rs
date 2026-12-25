@@ -163,9 +163,10 @@ pub fn gravar_gaveta(handle: u64, n: usize, dados: &[u8]) -> bool {
 pub fn exportar(handle: u64, tipo: u64, dados: &[u8]) -> &'static str {
     match chamar(abi::EXPORTAR, handle, tipo << 32 | dados.len() as u64, dados.as_ptr() as u64) {
         1 => "Saiu! Está na pasta Panthera OS\\Exportados, sem metadados.",
+        abi::NO_PENDRIVE => "Saiu! Está na parte do pendrive chamada PANTHERA, sem metadados.",
         0 => "Você disse não. Ficou tudo aqui.",
-        _ if tipo == abi::PDF_COM_VOZ => "NÃO SAIU: a passagem para o Windows ou a gravação falhou.",
-        _ => "Sem passagem para o Windows. Abra pelo ícone do Panthera OS.",
+        _ if tipo == abi::PDF_COM_VOZ => "NÃO SAIU: faltou lugar para onde mandar, ou a gravação falhou.",
+        _ => "NÃO SAIU: não há lugar para onde mandar, ou ele recusou o arquivo.",
     }
 }
 

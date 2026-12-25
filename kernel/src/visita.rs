@@ -13,7 +13,7 @@ use vigia::{Nome, Sinal};
 
 use crate::cenario::{Frase, CELA};
 use crate::cpu::EntropiaCpu;
-use crate::disco::{Ide, BLOCO};
+use crate::disco::{Armazem, Ide, BLOCO};
 use crate::memoria::{Permissao, PAGINA};
 use crate::mesa::{GAVETA_DAS_REGRAS, LAUDO};
 use crate::processo::{EmExecucao, Espera, Fim, Papel, Recusa, Sistema};
@@ -84,7 +84,7 @@ impl Visitas {
     }
 
     /// Volta a usar as regras guardadas no disco cifrado, conferindo a assinatura outra vez.
-    pub fn lembrar_regras(&mut self, g: &mut Gavetas<Ide>) {
+    pub fn lembrar_regras(&mut self, g: &mut Gavetas<Armazem>) {
         let mut dados = [0; CAPACIDADE];
         let Ok(n @ 1..=MAIOR_PACOTE) = g.ler(GAVETA_DAS_REGRAS, &mut dados) else { return };
         match abrir_pacote(&dados[..n], DONA) {
@@ -129,7 +129,7 @@ impl Visitas {
     }
 
     /// Recebe um pacote de regras. Só troca as atuais se tudo estiver certo.
-    fn receber_pacote(&mut self, tamanho: usize, gavetas: Option<&mut Gavetas<Ide>>) -> Result<(), &'static str> {
+    fn receber_pacote(&mut self, tamanho: usize, gavetas: Option<&mut Gavetas<Armazem>>) -> Result<(), &'static str> {
         const ESPACO: usize = MAIOR_PACOTE.next_multiple_of(BLOCO * SETOR);
         let mut dados = [0; ESPACO];
         if tamanho > MAIOR_PACOTE {
@@ -195,7 +195,7 @@ impl Sistema {
                 Ok(()) => writeln!(Serial, "VIGIA: regras versão {} aceitas, com {} regras", r.versao, r.iter().count()),
                 Err(e) => writeln!(Serial, "VIGIA: pacote de regras recusado: {e}"),
             };
-            if let Some(passagem) = m.passagem.as_mut() {
+            if let Some(passagem) = m.saida.windows() {
                 let (certo, motivo) = (resultado.is_ok() as u8, resultado.err().unwrap_or("aceito"));
                 passagem.contar(format_args!("REGRAS\t{numero}\t{certo}\t{}\t{motivo}", r.versao));
             }
@@ -311,7 +311,7 @@ impl Sistema {
             let (mut sha, mut porque) = (Frase::<64>::nova(), Frase::<{ abi::FICHA }>::nova());
             let _ = impressao(&mut sha, &g.laudo);
             let _ = motivos(&mut porque, &g, m.visitas.regras());
-            if let Some(passagem) = m.passagem.as_mut() {
+            if let Some(passagem) = m.saida.windows() {
                 passagem.contar(format_args!("LAUDO\t{numero}\t{}\t{}\t{}", g.veredito, sha.texto(), porque.texto()));
             }
         }

@@ -119,9 +119,7 @@ impl<D: Disco> Gavetas<D> {
             .encrypt_in_place_detached(XNonce::from_slice(&nonce(bloco)), b"som", claro)
             .map_err(|_| Falha::Invalido)?;
         tag.copy_from_slice(&selo);
-        for (i, setor) in self.corpo.as_chunks::<SETOR>().0.iter().enumerate() {
-            self.disco.gravar(lugar(som.n, bloco) + i as u32, setor)?;
-        }
+        self.disco.gravar_varios(lugar(som.n, bloco), &self.corpo)?;
         self.disco.confirmar()?;
         som.tamanho += dados.len();
         // A ficha vem depois do som: ela nunca promete um bloco que não chegou ao disco.
@@ -135,9 +133,7 @@ impl<D: Disco> Gavetas<D> {
         if tamanho == 0 {
             return Ok(0);
         }
-        for (i, setor) in self.corpo.as_chunks_mut::<SETOR>().0.iter_mut().enumerate() {
-            self.disco.ler(lugar(som.n, bloco) + i as u32, setor)?;
-        }
+        self.disco.ler_varios(lugar(som.n, bloco), &mut self.corpo)?;
         let (dados, tag) = self.corpo.split_at_mut(BLOCO);
         XChaCha20Poly1305::new((&som.chave).into())
             .decrypt_in_place_detached(XNonce::from_slice(&nonce(bloco)), b"som", dados, Tag::from_slice(tag))

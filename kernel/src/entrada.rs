@@ -5,6 +5,7 @@ use abi::evento;
 use teclado::{Leiaute, Teclado};
 
 use crate::cpu::{escrever_porta, ler_porta};
+use crate::xhci::{self, Sinal};
 
 const DADOS: u16 = 0x60;
 const ESTADO: u16 = 0x64;
@@ -24,6 +25,8 @@ pub struct Entrada {
     teclado: Teclado,
     tem_mouse: bool,
     tela: (usize, usize),
+    /// Onde está a seta, para mouses que só contam quanto andaram.
+    seta: (i32, i32),
 }
 
 impl Entrada {
@@ -44,11 +47,15 @@ impl Entrada {
         if tem_mouse {
             vmmouse(MOUSE_COMANDO, PEDIR_ABSOLUTO);
         }
-        Self { teclado: Teclado::novo(leiaute), tem_mouse, tela }
+        Self { teclado: Teclado::novo(leiaute), tem_mouse, tela, seta: (tela.0 as i32 / 2, tela.1 as i32 / 2) }
+    }
+
+    pub fn trocar_leiaute(&mut self, leiaute: Leiaute) {
+        self.teclado = Teclado::novo(leiaute);
     }
 
     pub fn tem_mouse(&self) -> bool {
-        self.tem_mouse
+        self.tem_mouse || xhci::tem_mouse()
     }
 
     /// Entrega o que chegou desde a última consulta, no formato dos eventos.
@@ -63,11 +70,24 @@ impl Entrada {
             // SAFETY: idem.
             let byte = unsafe { ler_porta(DADOS) };
             if estado & DO_MOUSE == 0 {
-                for t in self.teclado.byte(byte).into_iter().flatten() {
-                    entregar([evento::TECLA, t.codigo, t.ctrl as u32 | (t.shift as u32) << 1, 0]);
-                }
+                teclar(&mut self.teclado, byte, &mut entregar);
             }
         }
+        xhci::colher(|sinal| match sinal {
+            Sinal::Tecla(byte) => teclar(&mut self.teclado, byte, &mut entregar),
+            Sinal::Mouse(m) => {
+                let (l, a) = (self.tela.0 as i32, self.tela.1 as i32);
+                let novo = |antes: i32, v: i32, total: i32| {
+                    let v = if m.absoluto { ((v as i64 * total as i64) >> 16) as i32 } else { antes.saturating_add(v) };
+                    v.clamp(0, total - 1)
+                };
+                self.seta = (novo(self.seta.0, m.x, l), novo(self.seta.1, m.y, a));
+                entregar([evento::PONTEIRO, self.seta.0 as u32, self.seta.1 as u32, m.apertado as u32]);
+                if m.roda != 0 {
+                    entregar([evento::RODA, (-m.roda.clamp(-8, 8) * 3) as u32, 0, 0]);
+                }
+            }
+        });
         for _ in 0..32 {
             let prontos = if self.tem_mouse { vmmouse(MOUSE_ESTADO, 0)[0] } else { 0 };
             if prontos >> 16 != 0 {
@@ -85,6 +105,12 @@ impl Entrada {
                 entregar([evento::RODA, (roda.clamp(-8, 8) * 3) as u32, 0, 0]);
             }
         }
+    }
+}
+
+fn teclar(teclado: &mut Teclado, byte: u8, entregar: &mut impl FnMut([u32; 4])) {
+    for t in teclado.byte(byte).into_iter().flatten() {
+        entregar([evento::TECLA, t.codigo, t.ctrl as u32 | (t.shift as u32) << 1, 0]);
     }
 }
 

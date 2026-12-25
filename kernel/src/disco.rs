@@ -1,9 +1,11 @@
-//! Discos IDE do primeiro canal: o das gavetas e o que traz arquivos do Windows para examinar.
+//! Onde os dados ficam. No Windows, dois discos IDE: o das gavetas e o que traz arquivos para
+//! examinar. Sem ele, o próprio pendrive.
 use core::arch::asm;
 
 use gaveta::{Disco, Falha, SETOR};
 
 use crate::cpu::{escrever_porta, ler_porta};
+use crate::xhci::{pendrives, Pendrive, LOTE};
 
 const BASE: u16 = 0x1F0;
 const CONTROLE: u16 = 0x3F6;
@@ -113,5 +115,115 @@ impl Disco for Ide {
     fn confirmar(&mut self) -> Result<(), Falha> {
         self.comandar(0, 1, 0xE7);
         self.esperar(0)
+    }
+}
+
+/// Um pedaço do pendrive do sistema. Nada fora dele é lido nem gravado.
+#[derive(Clone, Copy)]
+pub struct Fatia {
+    pendrive: Pendrive,
+    inicio: u32,
+    setores: u32,
+    /// Tranca do pendrive, para reconhecê-lo se ele for tirado e posto de volta.
+    tranca: Option<[u8; 128]>,
+}
+
+/// Setor da primeira cópia da tranca, que tem um sorteio diferente em cada pendrive.
+const TRANCA: u32 = pendrive::DADOS.inicio + 8;
+
+impl Fatia {
+    pub fn nova(pendrive: Pendrive, inicio: u32, setores: u32) -> Self {
+        Self { pendrive, inicio, setores, tranca: None }
+    }
+
+    /// Só para descobrir se o pendrive é nosso.
+    pub fn inteira(pendrive: Pendrive) -> Self {
+        Self::nova(pendrive, 0, pendrive::TOTAL)
+    }
+
+    fn marca(pendrive: Pendrive) -> Option<[u8; 128]> {
+        let mut s = [0; SETOR];
+        pendrive.ler(TRANCA, &mut s).then(|| s.first_chunk().copied())?
+    }
+
+    pub fn lembrar(self) -> Self {
+        Self { tranca: Self::marca(self.pendrive), ..self }
+    }
+
+    fn tentar(&mut self, setor: u32, bytes: usize, mut f: impl FnMut(Pendrive, u32) -> bool) -> Result<(), Falha> {
+        let quantos = (bytes / SETOR) as u32;
+        if !bytes.is_multiple_of(SETOR) || setor.checked_add(quantos).is_none_or(|fim| fim > self.setores) {
+            return Err(Falha::Invalido);
+        }
+        let setor = self.inicio + setor;
+        if f(self.pendrive, setor) {
+            return Ok(());
+        }
+        // Pode ter sido tirado e posto de volta.
+        let marca = self.tranca.ok_or(Falha::Disco)?;
+        let outro = pendrives().map(|(p, _)| p).find(|p| Self::marca(*p) == Some(marca)).ok_or(Falha::Disco)?;
+        self.pendrive = outro;
+        if f(outro, setor) { Ok(()) } else { Err(Falha::Disco) }
+    }
+}
+
+impl Disco for Fatia {
+    fn ler(&mut self, setor: u32, dados: &mut [u8; SETOR]) -> Result<(), Falha> {
+        self.ler_varios(setor, dados)
+    }
+
+    fn gravar(&mut self, setor: u32, dados: &[u8; SETOR]) -> Result<(), Falha> {
+        self.gravar_varios(setor, dados)
+    }
+
+    fn ler_varios(&mut self, setor: u32, dados: &mut [u8]) -> Result<(), Falha> {
+        for (i, lote) in dados.chunks_mut(LOTE * SETOR).enumerate() {
+            self.tentar(setor + (i * LOTE) as u32, lote.len(), |p, s| p.ler(s, lote))?;
+        }
+        Ok(())
+    }
+
+    fn gravar_varios(&mut self, setor: u32, dados: &[u8]) -> Result<(), Falha> {
+        for (i, lote) in dados.chunks(LOTE * SETOR).enumerate() {
+            self.tentar(setor + (i * LOTE) as u32, lote.len(), |p, s| p.gravar(s, lote))?;
+        }
+        Ok(())
+    }
+
+    fn confirmar(&mut self) -> Result<(), Falha> {
+        self.tentar(0, 0, |p, _| p.confirmar())
+    }
+}
+
+/// Onde moram os dados: no disco que o Windows empresta ou no pendrive.
+pub enum Armazem {
+    Ide(Ide),
+    Usb(Fatia),
+}
+
+impl Armazem {
+    fn disco(&mut self) -> &mut dyn Disco {
+        match self {
+            Self::Ide(d) => d,
+            Self::Usb(d) => d,
+        }
+    }
+}
+
+impl Disco for Armazem {
+    fn ler(&mut self, setor: u32, dados: &mut [u8; SETOR]) -> Result<(), Falha> {
+        self.disco().ler(setor, dados)
+    }
+    fn gravar(&mut self, setor: u32, dados: &[u8; SETOR]) -> Result<(), Falha> {
+        self.disco().gravar(setor, dados)
+    }
+    fn ler_varios(&mut self, setor: u32, dados: &mut [u8]) -> Result<(), Falha> {
+        self.disco().ler_varios(setor, dados)
+    }
+    fn gravar_varios(&mut self, setor: u32, dados: &[u8]) -> Result<(), Falha> {
+        self.disco().gravar_varios(setor, dados)
+    }
+    fn confirmar(&mut self) -> Result<(), Falha> {
+        self.disco().confirmar()
     }
 }

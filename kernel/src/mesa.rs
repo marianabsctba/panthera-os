@@ -12,14 +12,16 @@ use vigia::{troca_radical, Incidente, Reacao, Sinal};
 
 use crate::cenario::{self, Frase};
 use crate::comando::Cano;
-use crate::cpu::{desligar, EntropiaCpu};
-use crate::disco::Ide;
+use crate::cpu::EntropiaCpu;
+use crate::disco::{Armazem, Ide};
+use crate::energia::{self, Botao};
 use crate::entrada::Entrada;
 use crate::gravacao::Estudio;
 use crate::memoria::{Permissao, PAGINA};
 use crate::processo::{EmExecucao, Espera, Fim, Papel, Programa, Recusa, Rumo, Sistema, MAX_PROCESSOS};
 use crate::relogio;
-use crate::serial::{Envio, Passagem, Serial};
+use crate::saida::{Envio, Saida};
+use crate::serial::Serial;
 use crate::som::Placa;
 use crate::uefi::Video;
 use crate::visita::Visitas;
@@ -77,8 +79,9 @@ pub struct Briga {
 pub struct Mesa {
     pub video: Video,
     entrada: Entrada,
-    pub gavetas: Result<Gavetas<Ide>, Falha>,
-    pub passagem: Option<Passagem>,
+    pub gavetas: Result<Gavetas<Armazem>, Falha>,
+    pub saida: Saida,
+    botao: Option<Botao>,
     processo: Option<Processo>,
     /// Janelas que a área de trabalho enxerga.
     anexos: [bool; MAX_PROCESSOS],
@@ -131,14 +134,16 @@ fn cabe((l, a): (u32, u32), menor: (u32, u32)) -> bool {
 
 impl Sistema {
     /// Abre a área de trabalho e cuida dela até a máquina desligar.
+    #[allow(clippy::too_many_arguments, reason = "chamada uma vez, com um argumento por aparelho")]
     pub fn abrir_mesa(
         &mut self,
         video: Video,
         entrada: Entrada,
-        gavetas: Result<Gavetas<Ide>, Falha>,
-        passagem: Option<Passagem>,
+        gavetas: Result<Gavetas<Armazem>, Falha>,
+        saida: Saida,
         visitas: Option<Ide>,
         placa: Option<Placa>,
+        botao: Option<Botao>,
     ) -> Result<(), Erro> {
         for (o, nome) in OBJETOS {
             self.criar_objeto(o, nome, Tipo::Comum, Rotulo::LIMPO, b"")?;
@@ -154,7 +159,8 @@ impl Sistema {
             video,
             entrada,
             gavetas,
-            passagem,
+            saida,
+            botao,
             processo: None,
             anexos: [false; MAX_PROCESSOS],
             quedas: 0,
@@ -241,7 +247,7 @@ impl Sistema {
     pub fn alertar(&mut self, i: &Incidente, de_teste: bool) {
         let reacao = nome_da_reacao(i.reacao);
         let (quem, teste) = (i.quem, if de_teste { "teste" } else { "real" });
-        if let Some(p) = self.mesa.as_mut().and_then(|m| m.passagem.as_mut()) {
+        if let Some(p) = self.mesa.as_mut().and_then(|m| m.saida.windows()) {
             p.contar(format_args!(
                 "ALERTA\t{}\t{}\t{}\t{teste}\t{}\t{reacao}\t{}\t{}",
                 i.numero, i.gravidade, i.tecnica, i.sinais, quem.texto(), i.titulo
@@ -440,8 +446,8 @@ impl Sistema {
                 let (tipo, tamanho) = (b >> 32, (b & 0xFFFF_FFFF) as usize);
                 let valido = matches!(tipo, abi::PDF | abi::CSV | abi::PDF_COM_VOZ)
                     && (1..=abi::EXPORTACAO_MAXIMA).contains(&tamanho);
-                let tem_passagem = self.mesa.as_ref().is_some_and(|m| m.passagem.is_some());
-                if !valido || !tem_passagem {
+                let tem_saida = self.mesa.as_ref().is_some_and(|m| !matches!(m.saida, Saida::Nenhuma));
+                if !valido || !tem_saida {
                     return Err(Recusa::Negado);
                 }
                 if !p.mapa.acessivel(c, tamanho, false) {
@@ -473,7 +479,7 @@ impl Sistema {
             }
             abi::MOSTRAR_PASTA => {
                 self.autorizar(id, a, PASTA)?;
-                let passagem = self.mesa.as_mut().and_then(|m| m.passagem.as_mut());
+                let passagem = self.mesa.as_mut().and_then(|m| m.saida.windows());
                 passagem.ok_or(Recusa::Negado)?.contar(format_args!("PASTA"));
                 0
             }
@@ -575,7 +581,13 @@ impl Sistema {
                 };
                 if let Some(q) = self.processos[i].as_mut() {
                     // Um "sim" que não deu certo não pode passar por um "não".
-                    q.contexto.rax = if certo || c != 1 { certo as u64 } else { abi::NEGADO };
+                    let no_pendrive = self.mesa.as_ref().is_some_and(|m| matches!(m.saida, Saida::Pendrive(_)));
+                    q.contexto.rax = match certo {
+                        true if no_pendrive && !matches!(tipo, abi::MICROFONE | abi::APAGAR_VOZ) => abi::NO_PENDRIVE,
+                        true => 1,
+                        false if c != 1 => 0,
+                        false => abi::NEGADO,
+                    };
                 }
                 Ok(certo as u64)
             }
@@ -585,7 +597,8 @@ impl Sistema {
             }
             abi::DESLIGAR => {
                 let _ = writeln!(Serial, "MESA: desligando. Boa noite.");
-                desligar()
+                let m = self.mesa.as_mut().ok_or(Recusa::Negado)?;
+                energia::desligar(m.botao, &mut m.video)
             }
             _ => Err(Recusa::Negado),
         }
@@ -621,7 +634,7 @@ impl Sistema {
         som.map(|s| (posicao, s)).ok_or(Recusa::Negado)
     }
 
-    /// Manda ao Windows o arquivo que a pessoa deixou sair. `None` se não deu.
+    /// Tira do sistema o arquivo que a pessoa deixou sair. `None` se não deu.
     fn mandar_arquivo(&mut self, i: usize, tipo: u64, origem: u64, tamanho: usize) -> Option<()> {
         let q = self.processos[i].take()?;
         let voz = if tipo == abi::PDF_COM_VOZ { self.voz_do_pedido(&q, origem, tamanho).ok().map(Some) } else { Some(None) };
@@ -636,30 +649,28 @@ impl Sistema {
                 envio.por(bloco);
             }
         };
-        let passagem = m.passagem.as_mut()?;
         let Some((posicao, som)) = voz else {
-            let mut envio = passagem.enviar(tipo, tamanho);
+            let mut envio = m.saida.enviar(tipo, tamanho)?;
             mandar(&mut envio, 0, tamanho);
-            envio.terminar(true);
-            return Some(());
+            return envio.terminar(true);
         };
         let gavetas = m.gavetas.as_mut().ok()?;
         let (inicio, meio) = (abi::PEDIDO_DE_VOZ, abi::PEDIDO_DE_VOZ + posicao);
-        let mut envio = passagem.enviar(abi::PDF, tamanho - inicio + som.tamanho());
+        let mut envio = m.saida.enviar(abi::PDF, tamanho - inicio + som.tamanho())?;
         mandar(&mut envio, inicio, meio);
         let mut bloco = [0; BLOCO];
         let mut inteiro = true;
         for n in 0..som.tamanho().div_ceil(BLOCO) {
-            // Bloco adulterado vira silêncio, e o Windows descarta o arquivo pela soma.
+            // Bloco adulterado vira silêncio, e o arquivo é descartado no fim.
             inteiro &= gavetas.ler_som(&som, n, &mut bloco).is_ok();
             envio.por(&bloco[..(som.tamanho() - n * BLOCO).min(BLOCO)]);
         }
         mandar(&mut envio, meio, tamanho);
-        envio.terminar(inteiro);
+        let saiu = envio.terminar(inteiro);
         if !inteiro {
             self.alertar_voz_mexida(som.numero());
         }
-        inteiro.then_some(())
+        saiu
     }
 
     fn abrir_janela(&mut self, p: &mut EmExecucao, tamanho: (u32, u32), menor: (u32, u32)) -> Result<u64, Recusa> {
@@ -741,7 +752,7 @@ impl Sistema {
         Ok(n)
     }
 
-    fn gavetas(&mut self) -> Result<&mut Gavetas<Ide>, Recusa> {
+    fn gavetas(&mut self) -> Result<&mut Gavetas<Armazem>, Recusa> {
         self.mesa.as_mut().and_then(|m| m.gavetas.as_mut().ok()).ok_or(Recusa::Negado)
     }
 

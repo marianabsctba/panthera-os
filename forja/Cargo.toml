@@ -1,0 +1,13 @@
+[package]
+name = "forja"
+version = "0.1.0"
+edition = "2021"
+description = "Monta a imagem do Panthera OS para pendrive e DVD"
+publish = false
+
+[dependencies]
+gaveta = { path = "../gaveta" }
+pendrive = { path = "../pendrive" }
+
+[lints.rust]
+unsafe_code = "forbid"

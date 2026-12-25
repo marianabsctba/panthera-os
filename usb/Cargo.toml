@@ -1,0 +1,10 @@
+[package]
+name = "usb"
+version = "0.1.0"
+edition = "2021"
+description = "Entende o que os aparelhos USB dizem, sem confiar em nenhum deles"
+publish = false
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"

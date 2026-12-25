@@ -16,7 +16,9 @@ abi = { path = "../abi" }
 gaveta = { path = "../gaveta" }
 miragem = { path = "../miragem" }
 nucleo = { path = "../nucleo" }
+pendrive = { path = "../pendrive" }
 teclado = { path = "../teclado" }
+usb = { path = "../usb" }
 vigia = { path = "../vigia" }
 voz = { path = "../voz" }
 

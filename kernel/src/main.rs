@@ -3,36 +3,43 @@
 #![no_main]
 
 mod cenario;
+mod cofre;
 mod comando;
 mod cpu;
 mod descritores;
 mod disco;
+mod energia;
 mod entrada;
 mod gravacao;
 mod humor;
 mod imagem;
 mod memoria;
 mod mesa;
+mod pci;
 mod processo;
 mod provas;
 mod relogio;
+mod saida;
 mod serial;
 mod som;
 mod tela;
 mod uefi;
 mod visita;
+mod xhci;
 
 use core::cell::UnsafeCell;
 use core::fmt::Write;
 use core::panic::PanicInfo;
 
 use cpu::EntropiaCpu;
-use disco::{Ide, Unidade};
+use disco::{Armazem, Ide, Unidade};
+use energia::Botao;
 use entrada::Entrada;
 use gaveta::{Falha, Gavetas};
 use memoria::{Mapa, Permissao, Quadros};
 use processo::Sistema;
 use relogio::Relogio;
+use saida::Saida;
 use serial::{Passagem, Serial};
 use teclado::Leiaute;
 use tela::Tela;
@@ -43,10 +50,16 @@ const QUADROS_DE_BRILHO: usize = 48;
 const SEGUNDOS_DE_RELATORIO: usize = 2;
 
 /// O que o firmware entrega ao kernel, guardado enquanto a pilha muda.
-struct Partida(UnsafeCell<Option<(Video, Regiao)>>);
+struct Partida(UnsafeCell<Option<(Video, Regiao, Option<Botao>)>>);
 // SAFETY: escrita uma vez em `efi_main` e retirada uma vez em `principal`, no mesmo processador.
 unsafe impl Sync for Partida {}
 static PARTIDA: Partida = Partida(UnsafeCell::new(None));
+
+/// A tela, guardada para o aviso de pane.
+struct Pane(UnsafeCell<Option<Video>>);
+// SAFETY: escrita uma vez em `efi_main` e retirada só em `panico`, no mesmo processador.
+unsafe impl Sync for Pane {}
+static PANE: Pane = Pane(UnsafeCell::new(None));
 
 #[no_mangle]
 extern "efiapi" fn efi_main(imagem: uefi::Handle, sistema: *const uefi::TabelaSistema) -> usize {
@@ -77,6 +90,11 @@ extern "efiapi" fn efi_main(imagem: uefi::Handle, sistema: *const uefi::TabelaSi
         firmware.esperar_ms(25);
     }
 
+    relogio::medir(|| firmware.esperar_ms(10));
+    // SAFETY: o endereço veio do firmware, e a memória dele ainda está mapeada.
+    let botao = unsafe { energia::procurar(firmware.tabelas_de_energia()) };
+    let _ = writeln!(serial, "energia: {}", if botao.is_some() { "sei desligar" } else { "só no botão" });
+
     if firmware.encerrar().is_err() {
         let _ = writeln!(serial, "ERRO: o firmware não entregou a máquina");
         cpu::parar();
@@ -85,14 +103,15 @@ extern "efiapi" fn efi_main(imagem: uefi::Handle, sistema: *const uefi::TabelaSi
     // Daqui em diante nenhum código do firmware é chamado, nem a pilha dele é usada.
     // SAFETY: único acesso até `principal` retirar o valor; a troca acontece uma vez só.
     unsafe {
-        *PARTIDA.0.get() = Some((video, reserva));
+        *PANE.0.get() = Some(video.copia());
+        *PARTIDA.0.get() = Some((video, reserva, botao));
         descritores::trocar_de_pilha(principal)
     }
 }
 
 extern "sysv64" fn principal() -> ! {
     // SAFETY: `efi_main` já terminou de escrever e não volta a rodar.
-    let (mut video, reserva) = unsafe { (*PARTIDA.0.get()).take() }.expect("partida vazia");
+    let (mut video, reserva, botao) = unsafe { (*PARTIDA.0.get()).take() }.expect("partida vazia");
     // SAFETY: única chamada, com as interrupções desligadas.
     unsafe { descritores::instalar() };
 
@@ -136,21 +155,29 @@ extern "sysv64" fn principal() -> ! {
         Some((p, a)) => (Some(p), Some(a.chave), a.leiaute),
         None => (None, None, Leiaute::Abnt2),
     };
-    let entrada = Entrada::nova(leiaute, video.tamanho());
-    let disco = Ide::procurar(Unidade::Gavetas, gaveta::SETORES);
-    // Sem a passagem, não haveria como devolver o laudo.
+    xhci::ligar();
+    let mut entrada = Entrada::nova(leiaute, video.tamanho());
+    // Só procura os discos emprestados pelo Windows se houver Windows: nunca os da máquina.
+    let disco = if passagem.is_some() { Ide::procurar(Unidade::Gavetas, gaveta::SETORES) } else { None };
     let visitas = if passagem.is_some() { Ide::procurar(Unidade::Visitas, mesa::SETORES_DE_VISITA) } else { None };
     let placa = som::Placa::procurar();
     let achou = |a| if a { "sim" } else { "não" };
     let _ = writeln!(Serial, "passagem: {}, disco: {}, visitas: {}, som: {}", achou(passagem.is_some()), achou(disco.is_some()), achou(visitas.is_some()), achou(placa.is_some()));
-    let gavetas = match (chave, disco) {
-        (Some(chave), Some(disco)) => Gavetas::abrir(disco, &chave, &mut EntropiaCpu::nova()),
-        _ => Err(Falha::Disco),
-    };
     for _ in 0..SEGUNDOS_DE_RELATORIO * 100 {
         relogio::esperar_10_ms();
     }
-    let erro = sistema.abrir_mesa(video, entrada, gavetas, passagem, visitas, placa);
+    let (gavetas, saida) = match (passagem, chave, disco) {
+        (Some(p), Some(chave), Some(disco)) => {
+            (Gavetas::abrir(Armazem::Ide(disco), &chave, &mut EntropiaCpu::nova()), Saida::Windows(p))
+        }
+        (Some(p), ..) => (Err(Falha::Disco), Saida::Windows(p)),
+        // Sem o Windows, os dados e os arquivos ficam no pendrive.
+        (None, ..) => match cofre::abrir(&mut video, &mut entrada) {
+            Some(a) => (Ok(a.gavetas), Saida::Pendrive(a.exportados)),
+            None => (Err(Falha::Disco), Saida::Nenhuma),
+        },
+    };
+    let erro = sistema.abrir_mesa(video, entrada, gavetas, saida, visitas, placa, botao);
     panic!("a área de trabalho não abriu: {erro:?}")
 }
 
@@ -165,11 +192,13 @@ fn isolar(video: &Video, reserva: Regiao) -> Sistema {
     let mut mapa = Mapa::novo(&mut quadros).expect("sem memória para o mapa");
     imagem::mapear(&mut mapa, &mut quadros).expect("imagem do kernel");
     mapa.mapear_kernel(&mut quadros, base, tamanho, Permissao::Escrita).expect("reserva");
-    for (inicio, tamanho) in video.memoria() {
-        mapa.mapear_kernel(&mut quadros, inicio, tamanho, Permissao::Escrita).expect("vídeo");
+    for ((inicio, tamanho), permissao) in video.memoria().into_iter().zip([Permissao::Video, Permissao::Escrita]) {
+        mapa.mapear_kernel(&mut quadros, inicio, tamanho, permissao).expect("vídeo");
     }
     mapa.mapear_kernel(&mut quadros, relogio::pagina(), memoria::PAGINA, Permissao::Dispositivo)
         .expect("relógio");
+    let controladores = xhci::mapear(&mut mapa, &mut quadros);
+    let _ = writeln!(Serial, "USB: {controladores} controlador(es)");
 
     // SAFETY: o mapa inclui código, dados, pilhas, reserva, vídeo e relógio.
     let p = unsafe { cpu::ativar(mapa.raiz()) }.unwrap_or_else(|motivo| panic!("{motivo}"));
@@ -226,5 +255,24 @@ fn provocar(falha: &str) {
 #[panic_handler]
 fn panico(info: &PanicInfo) -> ! {
     let _ = writeln!(Serial::iniciar(), "PÂNICO: a pantera tropeçou, e a culpa é do kernel.\n{info}");
+    // SAFETY: só este caminho usa a cópia. Quem usava a tela parou aqui, e uma pane dentro da pane
+    // já encontra o lugar vazio.
+    if let Some(mut video) = unsafe { (*PANE.0.get()).take() } {
+        let (largura, altura) = video.tamanho();
+        let mut t = Tela::nova(video.quadro(), largura, altura);
+        t.cena("O sistema parou por um erro dele mesmo.");
+        t.marca(0);
+        t.escrever(0, "O que já estava salvo continua salvo.", false);
+        t.escrever(1, "Desligue no botão e ligue de novo.", false);
+        let motivo = cenario::Frase::<240>::de(format_args!("{info}"));
+        let mut linhas = [cenario::Frase::<128>::nova(); 5];
+        for (i, c) in motivo.texto().chars().enumerate() {
+            let _ = linhas[i / 48].write_char(if c == '\n' { ' ' } else { c });
+        }
+        for (i, l) in linhas.iter().enumerate() {
+            t.escrever(3 + i, l.texto(), false);
+        }
+        video.mostrar();
+    }
     cpu::parar()
 }

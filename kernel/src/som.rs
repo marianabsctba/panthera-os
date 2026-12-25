@@ -5,7 +5,8 @@
 use core::cell::UnsafeCell;
 use core::ptr;
 
-use crate::cpu::{escrever_porta, escrever_porta16, escrever_porta32, ler_porta, ler_porta16, ler_porta32};
+use crate::cpu::{escrever_porta, escrever_porta16, escrever_porta32, ler_porta, ler_porta16};
+use crate::pci;
 
 /// Blocos da roda que a placa percorre.
 const BLOCOS: usize = 32;
@@ -26,7 +27,6 @@ const PARADO: u16 = 1;
 const LIGAR: u8 = 1;
 const REINICIAR: u8 = 2;
 
-const COMANDO: u32 = 0x04;
 /// Atender às portas, sem acesso próprio à memória.
 const SO_PORTAS: u32 = 1;
 const COM_DMA: u32 = 1 | 1 << 2;
@@ -61,22 +61,6 @@ pub struct Placa {
     ultimo_sinal: u64,
 }
 
-fn configuracao(dispositivo: u32, registro: u32) -> u32 {
-    // SAFETY: as portas de configuração PCI são usadas só por este módulo.
-    unsafe {
-        escrever_porta32(0xCF8, 1 << 31 | dispositivo << 8 | registro);
-        ler_porta32(0xCFC)
-    }
-}
-
-fn configurar(dispositivo: u32, registro: u32, valor: u32) {
-    // SAFETY: idem. Só a placa de som encontrada é configurada.
-    unsafe {
-        escrever_porta32(0xCF8, 1 << 31 | dispositivo << 8 | registro);
-        escrever_porta32(0xCFC, valor);
-    }
-}
-
 fn bloco(i: usize) -> *mut i16 {
     // SAFETY: só calcula o endereço, dentro da memória da placa.
     unsafe { (&raw mut (*MEMORIA.0.get()).blocos[i]).cast() }
@@ -86,8 +70,8 @@ impl Placa {
     /// Procura a placa no barramento principal. Só pode ser chamada uma vez.
     pub fn procurar() -> Option<Self> {
         const AC97: u32 = 0x2415_8086;
-        let pci = (0..256).find(|d| configuracao(*d, 0) == AC97)?;
-        let porta = |registro| match configuracao(pci, registro) {
+        let pci = (0..256).find(|d| pci::ler(*d, 0) == AC97)?;
+        let porta = |registro| match pci::ler(pci, registro) {
             // O bit mais baixo diz que é um endereço de porta.
             v if v & 1 == 1 && (0x100..0x1_0000).contains(&(v & !3)) => Some((v & !3) as u16),
             _ => None,
@@ -97,7 +81,7 @@ impl Placa {
         if memoria + size_of::<Memoria>() as u64 > 1 << 32 {
             return None;
         }
-        configurar(pci, COMANDO, SO_PORTAS);
+        pci::escrever(pci, pci::COMANDO, SO_PORTAS);
         // SAFETY: as portas são da placa encontrada, e só este módulo as usa.
         unsafe {
             escrever_porta32(p.dma + 0x2C, 2);
@@ -147,7 +131,7 @@ impl Placa {
             self.parar();
             return false;
         }
-        configurar(self.pci, COMANDO, COM_DMA);
+        pci::escrever(self.pci, pci::COMANDO, COM_DMA);
         if canal == Canal::Microfone {
             self.andar();
         }
@@ -169,7 +153,7 @@ impl Placa {
                 escrever_porta(self.porta(CONTROLE), REINICIAR);
             }
         }
-        configurar(self.pci, COMANDO, SO_PORTAS);
+        pci::escrever(self.pci, pci::COMANDO, SO_PORTAS);
         self.canal = None;
         (0..BLOCOS).for_each(apagar);
     }

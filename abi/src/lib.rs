@@ -109,8 +109,11 @@ pub const ABRIR: u64 = 9;
 pub const GRAVAR: u64 = 10;
 
 /// Pede para um arquivo sair do sistema. Argumentos: handle, tipo << 32 | tamanho, e origem.
-/// O programa fica parado até a pessoa responder. Devolve 1 se ela deixou, ou 0.
+/// O programa fica parado até a pessoa responder. Devolve 1 se ela deixou, [`NO_PENDRIVE`] se além
+/// disso o arquivo foi para o pendrive do sistema, ou 0.
 pub const EXPORTAR: u64 = 19;
+/// O arquivo saiu para o pendrive, e não para o Windows.
+pub const NO_PENDRIVE: u64 = 2;
 
 // Só para a área de trabalho, que tem o handle da tela.
 

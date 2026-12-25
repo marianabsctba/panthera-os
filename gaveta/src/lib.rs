@@ -39,6 +39,20 @@ pub trait Disco {
     fn ler(&mut self, setor: u32, dados: &mut [u8; SETOR]) -> Result<(), Falha>;
     /// Grava um setor.
     fn gravar(&mut self, setor: u32, dados: &[u8; SETOR]) -> Result<(), Falha>;
+    /// Lê setores seguidos. O tamanho precisa ser múltiplo de [`SETOR`].
+    fn ler_varios(&mut self, setor: u32, dados: &mut [u8]) -> Result<(), Falha> {
+        for (i, s) in dados.as_chunks_mut::<SETOR>().0.iter_mut().enumerate() {
+            self.ler(setor + i as u32, s)?;
+        }
+        Ok(())
+    }
+    /// Grava setores seguidos. O tamanho precisa ser múltiplo de [`SETOR`].
+    fn gravar_varios(&mut self, setor: u32, dados: &[u8]) -> Result<(), Falha> {
+        for (i, s) in dados.as_chunks::<SETOR>().0.iter().enumerate() {
+            self.gravar(setor + i as u32, s)?;
+        }
+        Ok(())
+    }
     /// Espera tudo que foi gravado chegar ao disco.
     fn confirmar(&mut self) -> Result<(), Falha>;
 }
@@ -170,9 +184,7 @@ impl<D: Disco> Gavetas<D> {
         let inicio = posicao(n, copia);
         let mut selo = [0; SETOR];
         self.disco.ler(inicio, &mut selo)?;
-        for (i, bloco) in self.corpo.as_chunks_mut::<SETOR>().0.iter_mut().enumerate() {
-            self.disco.ler(inicio + 1 + i as u32, bloco)?;
-        }
+        self.disco.ler_varios(inicio + 1, &mut self.corpo)?;
         let (nonce, tag) = (XNonce::from_slice(&selo[..NONCE]), Tag::from_slice(&selo[NONCE..NONCE + TAG]));
         self.cifra
             .decrypt_in_place_detached(nonce, &lugar(n, copia), &mut self.corpo, tag)
@@ -203,9 +215,7 @@ impl<D: Disco> Gavetas<D> {
 
         let inicio = posicao(n, copia);
         self.disco.gravar(inicio, &selo)?;
-        for (i, bloco) in self.corpo.as_chunks::<SETOR>().0.iter().enumerate() {
-            self.disco.gravar(inicio + 1 + i as u32, bloco)?;
-        }
+        self.disco.gravar_varios(inicio + 1, &self.corpo)?;
         self.corpo.fill(0);
         Ok(())
     }

@@ -1,4 +1,7 @@
 //! Relógio local do processador (APIC): tira a vez de quem não a devolve.
+use core::arch::x86_64::_rdtsc;
+use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
 use crate::cpu::{escrever_msr, escrever_porta, ler_msr, ler_porta};
 
 const MSR_BASE: u32 = 0x1B;
@@ -56,10 +59,10 @@ impl Relogio {
         }
         r.escrever(DIVISOR, 0b0011);
         r.escrever(CONTAGEM_INICIAL, u32::MAX);
-        let mediu = esperar_10_ms();
+        esperar_10_ms();
         let gasto = u32::MAX - r.ler(CONTAGEM_ATUAL);
         r.escrever(CONTAGEM_INICIAL, 0);
-        assert!(mediu && gasto > 1000, "relógio do processador não mediu o tempo");
+        assert!(gasto > 1000, "relógio do processador não mediu o tempo");
         r.escrever(TEMPORIZADOR, PERIODICO | vetor as u32);
         r.escrever(CONTAGEM_INICIAL, gasto / 2);
         r
@@ -115,15 +118,34 @@ pub fn hora() -> Option<(u32, u32)> {
     (!atualizando && h < 24 && m < 60).then_some((h, m))
 }
 
-/// Espera pelo canal 2 do temporizador antigo (PIT), de frequência conhecida.
-pub fn esperar_10_ms() -> bool {
-    const CONTAGEM: u16 = 11_932;
-    // SAFETY: as portas do PIT e do seu portão são usadas só aqui.
-    unsafe {
-        escrever_porta(0x61, ler_porta(0x61) & !2 | 1);
-        escrever_porta(0x43, 0xB0);
-        escrever_porta(0x42, CONTAGEM as u8);
-        escrever_porta(0x42, (CONTAGEM >> 8) as u8);
-        (0..50_000_000).any(|_| ler_porta(0x61) & 0x20 != 0)
+/// Giros do contador do processador em 10 ms.
+static GIROS: AtomicU64 = AtomicU64::new(0);
+
+fn contador() -> u64 {
+    // SAFETY: todo x86-64 tem este contador, e o kernel pode lê-lo.
+    unsafe { _rdtsc() }
+}
+
+/// Mede o contador do processador com uma espera de 10 ms do firmware, a única que toda máquina
+/// oferece. O temporizador antigo (PIT) vem desligado em computadores novos.
+pub fn medir(mut esperar_10_ms: impl FnMut()) {
+    // A espera só pode atrasar, então a menor medida é a mais próxima da verdade.
+    let menor = (0..3).map(|_| {
+        let inicio = contador();
+        esperar_10_ms();
+        contador().wrapping_sub(inicio)
+    });
+    GIROS.store(menor.min().unwrap_or(0), Relaxed);
+}
+
+/// Espera pelo menos este tempo.
+pub fn esperar_us(us: usize) {
+    let (inicio, giros) = (contador(), GIROS.load(Relaxed) as u128 * us as u128 / 10_000);
+    while (contador().wrapping_sub(inicio) as u128) < giros {
+        core::hint::spin_loop();
     }
+}
+
+pub fn esperar_10_ms() {
+    esperar_us(10_000);
 }

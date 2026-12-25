@@ -136,6 +136,17 @@ impl<'a> Tela<'a> {
         self.texto(self.coluna() + 112, y, texto, if passou { SUAVE } else { ALERTA });
     }
 
+    /// Troca uma linha de texto ao lado da pantera.
+    pub fn escrever(&mut self, n: usize, texto: &str, forte: bool) {
+        let (x0, y0) = (self.coluna(), self.y0 + 180 + n * 37);
+        let largura = self.largura;
+        for (x, y) in (y0..y0 + CELULA).flat_map(|y| (x0..largura).map(move |x| (x, y))) {
+            let cor = self.fundo(x, y);
+            self.pintar(x, y, cor, 255);
+        }
+        self.texto(x0, y0, texto, if forte { ROSA } else { SUAVE });
+    }
+
     fn coluna(&self) -> usize {
         self.x0 + PANTERA_LADO + VAO
     }
