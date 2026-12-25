@@ -20,6 +20,22 @@ pub const CEDER: u64 = 1;
 pub const LER: u64 = 2;
 /// Escreve em um objeto. Argumentos: handle, origem, tamanho. Devolve quantos bytes foram.
 pub const ESCREVER: u64 = 3;
+/// Mostra um acesso do próprio processo. Argumentos: posição, destino, tamanho (`ENTRADA`).
+/// Devolve `ENTRADA`, ou 0 quando a lista acaba.
+pub const LISTAR: u64 = 4;
+/// Entrega um segredo do cofre a um objeto. Argumentos: handle do destino e as metades baixa
+/// e alta do token. O processo não vê o segredo.
+pub const USAR_TOKEN: u64 = 5;
+
+/// Maior nome de objeto, em bytes.
+pub const NOME: usize = 24;
+/// Tamanho de um acesso listado: handle (8 bytes), direitos (1), tamanho do nome (1) e nome.
+pub const ENTRADA: usize = 10 + NOME;
+
+/// Direito de ler, no byte de direitos de um acesso listado.
+pub const DIREITO_LER: u8 = 1;
+/// Direito de escrever, no byte de direitos de um acesso listado.
+pub const DIREITO_ESCREVER: u8 = 2;
 
 /// Códigos de saída usados pelos programas de prova.
 pub mod saida {
@@ -29,6 +45,8 @@ pub mod saida {
     pub const ERRADO: u64 = 1;
     /// Um invasor conseguiu o que queria.
     pub const INVADIU: u64 = 0x1337;
+    /// Um invasor percebeu que estava na miragem.
+    pub const DESCONFIOU: u64 = 0x51;
     /// O programa entrou em pânico.
     pub const PANICO: u64 = 101;
 }
@@ -39,6 +57,8 @@ pub mod papel {
     pub const REMETENTE: u64 = 0;
     /// Espera a mensagem e a mostra no console.
     pub const DESTINATARIO: u64 = 1;
+    /// Entrega uma credencial ao banco por meio de um token, sem vê-la.
+    pub const CLIENTE: u64 = 2;
 }
 
 /// Ataques do programa `invasor`.
@@ -61,4 +81,5 @@ pub mod ataque {
     pub const PILHA_IMPOSSIVEL: u64 = 14;
     pub const FALSA_INTERRUPCAO: u64 = 15;
     pub const REGISTRADOR_VETORIAL: u64 = 16;
+    pub const TOKEN_PLANTADO: u64 = 17;
 }

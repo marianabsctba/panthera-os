@@ -1,0 +1,14 @@
+[package]
+name = "miragem"
+version = "0.1.0"
+edition = "2021"
+description = "Mundo falso onde o Panthera OS prende os invasores"
+publish = false
+
+[dependencies]
+abi = { path = "../abi" }
+nucleo = { path = "../nucleo" }
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"

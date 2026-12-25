@@ -1,7 +1,7 @@
 [workspace]
-members = ["abi", "nucleo", "kernel", "programas"]
-# O kernel e os programas só compilam para UEFI; `cargo test` cuida do núcleo.
-default-members = ["nucleo"]
+members = ["abi", "nucleo", "miragem", "kernel", "programas"]
+# O kernel e os programas só compilam para UEFI; `cargo test` cuida do núcleo e da miragem.
+default-members = ["nucleo", "miragem"]
 resolver = "2"
 
 [profile.dev]

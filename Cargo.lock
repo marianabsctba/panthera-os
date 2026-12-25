@@ -11,6 +11,15 @@ name = "kernel"
 version = "0.1.0"
 dependencies = [
  "abi",
+ "miragem",
+ "nucleo",
+]
+
+[[package]]
+name = "miragem"
+version = "0.1.0"
+dependencies = [
+ "abi",
  "nucleo",
 ]
 
