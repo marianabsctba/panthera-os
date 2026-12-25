@@ -12,6 +12,11 @@ impl Direitos {
     /// Repassar a capability, com direitos iguais ou menores.
     pub const DELEGAR: Self = Self(4);
 
+    /// Número entregue ao processo.
+    pub const fn bits(self) -> u8 {
+        self.0
+    }
+
     /// Junta dois conjuntos de direitos.
     pub const fn mais(self, outro: Self) -> Self {
         Self(self.0 | outro.0)
@@ -98,6 +103,13 @@ impl<const N: usize> Tabela<N> {
 
     pub fn obter(&self, dono: Processo, h: Handle) -> Result<Capacidade, Erro> {
         self.viva(h).filter(|c| c.dono == dono).copied().ok_or(Erro::HandleInvalido)
+    }
+
+    pub fn de(&self, dono: Processo) -> impl Iterator<Item = (Handle, Objeto, Direitos)> + '_ {
+        self.vagas.iter().enumerate().filter_map(move |(i, v)| {
+            let c = v.cap.filter(|c| c.dono == dono)?;
+            Some((Handle { indice: i as u16, geracao: v.geracao }, c.objeto, c.direitos))
+        })
     }
 
     pub fn exigir(&self, dono: Processo, h: Handle, d: Direitos) -> Result<Objeto, Erro> {

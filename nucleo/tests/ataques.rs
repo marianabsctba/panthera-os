@@ -184,6 +184,16 @@ fn tocar_na_isca_tira_todo_poder_real() {
 }
 
 #[test]
+fn processo_so_lista_o_que_e_seu() {
+    let mut m = sistema();
+    let h = m.conceder(APP, CONFIG, Direitos::LER).unwrap();
+    let i = m.conceder(INVASOR, ISCA, Direitos::LER).unwrap();
+    assert!(m.capacidades(APP).eq([(h, CONFIG, Direitos::LER)]));
+    m.ler(INVASOR, i).unwrap();
+    assert_eq!(m.capacidades(INVASOR).count(), 0);
+}
+
+#[test]
 fn token_isca_denuncia_quem_usar() {
     let mut m = sistema();
     let b = m.conceder(INVASOR, BANCO, TUDO).unwrap();

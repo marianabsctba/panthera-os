@@ -148,6 +148,14 @@ impl<const P: usize, const O: usize, const C: usize, const T: usize> Monitor<P, 
         self.ficha(p).is_ok_and(|f| f.miragem)
     }
 
+    /// Capabilities que o processo tem de verdade. Na miragem, nenhuma.
+    pub fn capacidades(
+        &self,
+        p: Processo,
+    ) -> impl Iterator<Item = (Handle, Objeto, Direitos)> + '_ {
+        self.caps.de(p)
+    }
+
     /// Rótulo acumulado pelo processo.
     pub fn rotulo(&self, p: Processo) -> Result<Rotulo, Erro> {
         self.ficha(p).map(|f| f.rotulo)
