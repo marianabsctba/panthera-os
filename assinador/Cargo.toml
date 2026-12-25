@@ -1,0 +1,12 @@
+[package]
+name = "assinador"
+version = "0.1.0"
+edition = "2021"
+description = "Assina as regras do Vigia no computador da dona do sistema"
+publish = false
+
+[dependencies]
+vigia = { path = "../vigia" }
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"

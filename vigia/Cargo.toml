@@ -1,0 +1,13 @@
+[package]
+name = "vigia"
+version = "0.1.0"
+edition = "2021"
+description = "Antivírus e XDR do Panthera OS: junta sinais, reconhece ataques e examina arquivos"
+publish = false
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"
+
+[dependencies]
+sha2 = { version = "0.10.9", default-features = false, features = ["force-soft"] }

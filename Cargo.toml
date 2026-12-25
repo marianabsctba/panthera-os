@@ -1,11 +1,13 @@
 [workspace]
-members = ["abi", "nucleo", "miragem", "teclado", "gaveta", "escritorio", "kernel", "programas", "abridor"]
+members = ["abi", "nucleo", "vigia", "assinador", "miragem", "teclado", "gaveta", "escritorio", "kernel", "programas", "abridor"]
 # O kernel e os programas só compilam para UEFI; `cargo test` cuida do resto.
-default-members = ["nucleo", "miragem", "teclado", "gaveta", "escritorio", "abridor"]
+default-members = ["nucleo", "vigia", "assinador", "miragem", "teclado", "gaveta", "escritorio", "abridor"]
 resolver = "2"
 
 [profile.dev]
 panic = "abort"
+# As assinaturas dos testes calculam milhões de hashes. As verificações de estouro continuam.
+opt-level = 2
 
 [profile.release]
 overflow-checks = true

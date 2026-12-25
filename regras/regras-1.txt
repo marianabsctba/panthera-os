@@ -1,0 +1,30 @@
+panthera-regras 1
+versao 1
+data 2026-12-25
+
+# regra PESO TÉCNICA | explicação | trecho | trecho
+# Peso 10 basta para o arquivo ser perigoso; menos que isso soma com o resto.
+# Todos os trechos precisam aparecer no arquivo, em minúsculas.
+
+# Apagar rastros e defesas
+regra 10 T1490 | desliga a recuperação do Windows | bcdedit | recoveryenabled no
+regra 10 T1562.001 | desliga o antivírus do Windows | set-mppreference | -disablerealtimemonitoring
+regra 6 T1562.001 | cria exceção no antivírus do Windows | add-mppreference | -exclusionpath
+regra 6 T1070.001 | apaga os registros do Windows | wevtutil | cl security
+regra 6 T1562.004 | desliga o firewall do Windows | netsh advfirewall | state off
+
+# Roubar senhas
+regra 10 T1003.001 | copia a memória onde ficam as senhas | comsvcs.dll | minidump
+regra 6 T1003.002 | copia o cofre de senhas do Windows | reg save | hklm\sam
+regra 6 T1555.003 | procura as senhas salvas no navegador | \user data\default\login data
+regra 4 T1552.001 | procura carteiras de criptomoeda | wallet.dat
+
+# Usar programas do Windows para o mal
+regra 6 T1218.010 | usa o regsvr32 para baixar código | regsvr32 | /i:http
+regra 6 T1218.005 | usa o mshta para baixar código | mshta http
+regra 6 T1027.010 | monta um comando letra por letra | [char[]] | -join | invoke-expression
+regra 6 T1047 | manda outro computador executar algo | wmic /node: | process call create
+
+# Mandar dados para fora
+regra 4 T1567 | manda dados por um robô do Telegram | api.telegram.org/bot
+regra 4 T1567.004 | manda dados por um webhook do Discord | discord.com/api/webhooks/
