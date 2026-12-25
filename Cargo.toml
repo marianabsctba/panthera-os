@@ -1,7 +1,7 @@
 [workspace]
-members = ["abi", "nucleo", "miragem", "kernel", "programas"]
-# O kernel e os programas só compilam para UEFI; `cargo test` cuida do núcleo e da miragem.
-default-members = ["nucleo", "miragem"]
+members = ["abi", "nucleo", "miragem", "teclado", "gaveta", "escritorio", "kernel", "programas"]
+# O kernel e os programas só compilam para UEFI; `cargo test` cuida do resto.
+default-members = ["nucleo", "miragem", "teclado", "gaveta", "escritorio"]
 resolver = "2"
 
 [profile.dev]
@@ -10,3 +10,10 @@ panic = "abort"
 [profile.release]
 overflow-checks = true
 panic = "abort"
+
+# Criptografia sem otimização deixaria os testes do disco dez vezes mais lentos.
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.dev.package.gaveta]
+opt-level = 3

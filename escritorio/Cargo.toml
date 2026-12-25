@@ -1,0 +1,10 @@
+[package]
+name = "escritorio"
+version = "0.1.0"
+edition = "2021"
+description = "Editor de texto, planilha e exportação sem metadados"
+publish = false
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"

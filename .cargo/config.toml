@@ -1,0 +1,3 @@
+# O kernel e os programas não usam registradores vetoriais, nem na criptografia.
+[target.x86_64-unknown-uefi]
+rustflags = ["--cfg", "chacha20_force_soft", "--cfg", "poly1305_force_soft"]

@@ -1,0 +1,13 @@
+[package]
+name = "teclado"
+version = "0.1.0"
+edition = "2021"
+description = "Traduz teclas em letras, com acentos (ABNT2 e internacional)"
+publish = false
+
+[dependencies]
+abi = { path = "../abi" }
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"
