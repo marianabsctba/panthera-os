@@ -59,6 +59,18 @@ fn handle_roubado_nao_serve_a_outro_processo() {
 }
 
 #[test]
+fn handle_adulterado_nao_serve() {
+    let mut m = sistema();
+    let h = m.conceder(APP, SEGREDOS, TUDO).unwrap();
+    assert_eq!(Handle::de_bits(h.bits()), Some(h));
+    assert_eq!(Handle::de_bits(h.bits() | 1 << 48), None);
+    for outro in [h.bits() ^ 1, h.bits() ^ 1 << 16, 0, u64::MAX >> 16] {
+        let falso = Handle::de_bits(outro).unwrap();
+        assert_eq!(m.ler(APP, falso), Err(Erro::HandleInvalido));
+    }
+}
+
+#[test]
 fn delegacao_nao_amplia_direitos() {
     let mut m = sistema();
     let h = m.conceder(APP, CONFIG, Direitos::LER.mais(Direitos::DELEGAR)).unwrap();

@@ -30,6 +30,21 @@ pub struct Handle {
     geracao: u32,
 }
 
+impl Handle {
+    /// Número entregue ao processo.
+    pub const fn bits(self) -> u64 {
+        self.indice as u64 | (self.geracao as u64) << 16
+    }
+
+    /// Reconstrói um handle recebido de um processo; `None` se sobrarem bits.
+    pub const fn de_bits(bits: u64) -> Option<Self> {
+        if bits >> 48 != 0 {
+            return None;
+        }
+        Some(Self { indice: bits as u16, geracao: (bits >> 16) as u32 })
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Capacidade {
     pub dono: Processo,
