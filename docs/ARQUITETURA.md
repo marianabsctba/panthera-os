@@ -1,0 +1,91 @@
+# Arquitetura
+
+Legenda: **pronto** = implementado e testado; **planejado** = ainda não existe.
+
+## Modelo de ameaças
+
+Supomos que o atacante já controla um aplicativo, uma página web, um driver fora do kernel ou o texto lido por uma IA. Mesmo assim, ele não deve obter segredos, alcançar outros processos nem persistir após o reinício.
+
+Fora do alcance por enquanto: firmware ou processador maliciosos, ataque físico com a máquina ligada e canais laterais.
+
+## Se invadirem, o que levam
+
+| Alvo | O que o invasor encontra | Estado |
+|---|---|---|
+| Credencial usada por um app | Token aleatório, inútil para outro processo ou destino | pronto no núcleo |
+| Arquivo de outro app | Nada: sem capability, não há como pedir | pronto no núcleo |
+| Segredo lido por app legítimo invadido | O app pode ver, mas não consegue enviar para fora | pronto no núcleo |
+| Isca | Miragem e registro de auditoria | pronto no núcleo; mundo falso planejado |
+| Disco roubado | Dados cifrados com chave presa ao hardware | planejado |
+| Tráfego gravado hoje | Conteúdo protegido também contra computador quântico futuro | planejado |
+
+## Entrar sem senha (planejado)
+
+- **Chave física.** Uma chave de segurança guarda a credencial, que não sai do dispositivo. Não há senha para vazar, reutilizar ou digitar em site falso.
+- **Gesto local.** A chave exige toque com biometria ou PIN conferido por ela mesma, que bloqueia após poucos erros.
+- **Entrar não dá poder total.** Ação sensível pede novo toque, e uma tela controlada pelo sistema mostra exatamente o que será autorizado.
+- **Gesto de coação.** Um segundo dedo ou PIN abre a miragem: um sistema plausível, sem os dados reais, e com as chaves verdadeiras já descartadas da memória.
+- **Recuperação.** Segunda chave física e código dividido em três partes, das quais duas bastam. Sem isso, perder a chave é perder os dados.
+
+PIN de coação e volume oculto já existem em outros produtos. A novidade buscada é usar o mesmo mecanismo de miragem para o invasor remoto e para a coação presencial. Alguém que conheça o Panthera OS pode desconfiar da miragem, então ela não garante a segurança física da pessoa.
+
+## Criptografia (planejado)
+
+Nenhum algoritmo próprio. Só padrões públicos, em bibliotecas auditadas, sempre em modo híbrido: é preciso quebrar o clássico **e** o pós-quântico.
+
+| Uso | Escolha |
+|---|---|
+| Troca de chaves | X25519 + ML-KEM-768 (FIPS 203) |
+| Assinatura de boot e atualizações | Ed25519 + ML-DSA-65 (FIPS 204) |
+| Disco e cofre em repouso | Cifra autenticada com chave de 256 bits |
+| Segredo digitado, quando inevitável | Argon2id (RFC 9106) |
+
+O token do cofre é aleatório, não cifrado: não há chave nem algoritmo que o converta de volta.
+
+## Rede, VPN e navegador (planejado)
+
+- **VPN:** WireGuard, com chave pré-compartilhada renovada por uma troca pós-quântica, pois o protocolo sozinho não é pós-quântico. O app só recebe capability do túnel; se ele cair, não há outro caminho.
+- **Navegador:** um processo por site, sem acesso a arquivos ou credenciais. Começa com HTML e texto, sem JavaScript.
+- **Drivers:** fora do kernel, com acesso à memória limitado por IOMMU.
+
+## IA nativa (planejado)
+
+A IA ajuda e nunca decide segurança.
+
+- Roda localmente, como processo comum e não confiável, sem capability de rede.
+- Todo texto que ela lê a contamina; o que ela produz não altera objeto confiável.
+- Credenciais só chegam a ela como token.
+- Ação sensível proposta por ela depende do toque da pessoa na tela do sistema.
+- Usos previstos: explicar alertas, resumir a auditoria e dar vida ao mundo falso da miragem.
+
+## Visual
+
+Preto com rosa metálico, a partir da paleta do Panthera Roar.
+
+| Uso | Cor |
+|---|---|
+| Fundo | `#1a0614` → `#0a0509` → `#120617` |
+| Metal | `#7d1257` → `#d6339a` 35% → `#ffc4e8` 72% → `#ff6cc6` 88% → `#c2237f` |
+| Destaque | `#ff1fa8` |
+| Texto | `#f6eef3` |
+
+A assinatura "Powered by Mariana BS" aparece na tela de boot.
+
+## Limites conhecidos
+
+- O núcleo decide, mas ainda não há kernel que imponha as decisões com isolamento de memória.
+- Rust não evita erro de lógica, `unsafe` incorreto no kernel, DMA nem Spectre.
+- Um processo pode sinalizar bits por tempo, por erros ou revogando uma capability que repassou. Os rótulos não fecham esses canais.
+- Apagar segredos da memória é melhor esforço, pois o núcleo não usa `unsafe`.
+- Um app legítimo comprometido ainda pode mandar o cofre usar um token no destino autorizado, dentro do limite de usos.
+- A miragem é um bônus. A contenção não depende de o invasor acreditar nela.
+
+## Ordem de construção
+
+1. Núcleo de segurança (**pronto**)
+2. Boot UEFI, tela, isolamento de memória e processos
+3. Miragem completa, com demonstração de ataque
+4. Disco cifrado, cofre persistente e entrada com chave física
+5. Rede e VPN
+6. IA local
+7. Navegador
