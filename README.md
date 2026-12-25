@@ -12,11 +12,11 @@ Sistema operacional escrito do zero em Rust, em que quem invade não leva nada. 
 
 | Programa | O que faz |
 |---|---|
-| Texto | Oito folhas que se salvam sozinhas, títulos, desfazer, copiar e colar entre trechos da folha, e PDF **sem metadados** |
+| Texto | Oito folhas que se salvam sozinhas, títulos, desfazer, copiar e colar entre trechos da folha, gravação de voz e PDF **com áudio e sem metadados** |
 | Planilha | Oito abas, contas decimais exatas, `SOMA`, `MÉDIA`, `MÍNIMO`, `MÁXIMO`, `CONTAR` e `SE`, e CSV que o Excel abre sem executar nada |
 | Calculadora | 0,1 + 0,2 = 0,3, de verdade |
 | Terminal | Comandos em português. Cada um nasce sem acesso a nada e só recebe o que você citou |
-| Vigia | Acompanha os programas, examina arquivos do Windows e solta 21 ataques reais contra o sistema em uso |
+| Vigia | Acompanha os programas, examina arquivos do Windows e solta 22 ataques reais contra o sistema em uso |
 
 Nenhum arquivo sai sem um clique seu em uma pergunta feita pelo sistema. Os que saem ficam em `Panthera OS\Exportados`, na sua pasta de usuário.
 
@@ -30,6 +30,23 @@ Para sair da tela cheia, use `Ctrl+Alt+F`.
 4. **Invasor cai na miragem.** Ao tocar numa isca, o processo perde todo poder real e passa a receber respostas falsas.
 
 ## O que já funciona
+
+### Voz e PDF com áudio
+
+![Gravando a voz em uma folha, com o aviso do microfone na tela](docs/tela-voz.png)
+
+Cada folha do Texto guarda uma gravação de até três minutos. Ao exportar, a voz vai dentro do PDF.
+
+| Peça | O que garante |
+|---|---|
+| Permissão | O microfone só liga depois do seu clique em uma pergunta feita pelo sistema, a cada gravação |
+| Aviso | Enquanto ele está ligado, há um aviso na tela com um botão para parar |
+| Sigilo | O som vai do microfone direto para o disco cifrado. O programa pede para gravar, mas nunca recebe o som |
+| Apagar | Cada gravação tem a própria chave. Apagar a voz é destruir a chave |
+
+No PDF, a voz aparece como um botão e também como o anexo `voz.wav`. **Nem todo leitor toca o botão.** Se o seu não tocar, abra o anexo. Quem recebe o PDF recebe a sua voz, que identifica você mesmo sem metadados.
+
+Se a gravação sair em silêncio, veja no Windows se os aplicativos podem usar o microfone.
 
 ### Vigia
 

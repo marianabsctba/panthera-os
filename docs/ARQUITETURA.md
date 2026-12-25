@@ -19,6 +19,7 @@ Fora do alcance por enquanto: firmware ou processador maliciosos, ataque físico
 | Isca | Miragem e registro de auditoria | pronto |
 | Disco roubado | Dados cifrados, com chave protegida pela conta do Windows | pronto |
 | Tela e teclado | Só a própria janela e as teclas digitadas nela | pronto |
+| Microfone | Nada: ligar depende de um clique, e nenhum programa recebe o som | pronto |
 | Tráfego gravado hoje | Conteúdo protegido também contra computador quântico futuro | planejado |
 
 ## Isolamento (pronto)
@@ -54,6 +55,8 @@ A área de trabalho é um programa comum, em modo usuário. Ela junta as janelas
 | `EVENTO` | quem tem janela | espera tecla, clique ou aviso |
 | `ABRIR`, `GRAVAR` | Texto e Planilha | acessa as próprias gavetas |
 | `EXPORTAR` | Texto e Planilha | pede para um arquivo sair |
+| `SOM` | Texto | pede para gravar, ouvir, parar ou apagar a voz de uma folha |
+| `DESLIGAR_MICROFONE` | área de trabalho | desliga o microfone pelo aviso na tela |
 | `ANEXAR`, `ENVIAR`, `MOSTRAR`, `INICIAR`, `ENCERRAR`, `LIBERAR`, `DESLIGAR` | área de trabalho | cuida das janelas, da tela e dos programas |
 | `SOLTAR`, `DESCREVER` | Vigia e o comando `soltar invasores` | solta os ataques de prova e conta o resultado |
 | `VIGIAR`, `MOSTRAR_PASTA` | Vigia e alguns comandos | lê os relatos e abre a pasta de exame no Windows |
@@ -64,6 +67,14 @@ A área de trabalho é um programa comum, em modo usuário. Ela junta as janelas
 - **Exportar exige um clique.** O programa fica parado até a resposta, então não troca o conteúdo depois do "sim".
 - **Passagem estreita.** A máquina virtual não tem rede nem pasta compartilhada. Os arquivos para examinar entram por um disco virtual que recusa gravação. A chave entra, e arquivos e alertas saem, por uma porta serial, e o programa do lado do Windows confere tipo, tamanho e soma, escolhe o nome e nunca substitui um arquivo.
 - **Boot reprovado não abre.** Se algum ataque de prova passar, a área de trabalho não é iniciada.
+
+## Voz (pronto)
+
+- **O programa pede, o kernel grava.** O Texto só fica sabendo quantos segundos há. O som vai da placa para o disco cifrado, e dele para o alto-falante ou para o PDF, sem passar por programa nenhum.
+- **Ligar exige um clique.** O pedido usa o mesmo caminho da exportação: o programa fica parado, e a pergunta é do sistema. Se o programa ou a área de trabalho terminar, o microfone desliga.
+- **Formato.** Lei µ, 16 kHz, um canal, 16 KB por segundo.
+- **Cifra.** Cada gravação tem uma chave sorteada, guardada em uma gaveta. Os blocos usam XChaCha20-Poly1305 com o número do bloco como nonce, então trocar blocos de lugar é percebido. A área das gravações nasce cheia de ruído, para o disco não contar quanto foi gravado.
+- **Placa.** AC97 emulada. Ela só pode ler e escrever memória (DMA) enquanto há som.
 
 ## Terminal (pronto)
 
@@ -170,6 +181,11 @@ A assinatura "Powered by Mariana BS" aparece no boot e na área de trabalho.
 - O Vigia trabalha com regras e pistas. Um arquivo feito para não se parecer com nada conhecido passa, assim como o que estiver dentro de um ZIP: nele, só os nomes são vistos.
 - Um sistema invadido pode mentir nos laudos e nos alertas que manda ao Windows.
 - A área de trabalho enxerga todas as janelas e pode responder pela pessoa ao pedido de exportação. Se ela for invadida, isso vale para o invasor.
+- O Windows e o QEMU estão entre o microfone e o sistema. Um programa malicioso no Windows pode gravar por conta própria.
+- A área de trabalho também responde pela pessoa ao pedido do microfone. Se for invadida, pode ligá-lo e esconder o aviso, mas não recebe o som.
+- Apagar uma gravação destrói a chave dela no arquivo do disco. O SSD ou uma cópia de segurança do Windows ainda podem guardar a versão antiga.
+- O botão de som do PDF depende do leitor. O anexo `voz.wav` é o caminho garantido.
+- O comando `exportar` do Terminal não leva a voz.
 - Uma folha guarda até 16 KB de texto, cerca de cinco páginas.
 - O que é copiado não passa de um programa para outro.
 - Delegação e revogação existem no núcleo, mas ainda não são chamadas disponíveis aos programas. Quem cria tokens é só o kernel.
@@ -192,7 +208,7 @@ A assinatura "Powered by Mariana BS" aparece no boot e na área de trabalho.
 4. Miragem completa, com demonstração de ataque (**pronto**)
 5. Área de trabalho, escritório e disco cifrado (**pronto**)
 6. Terminal e Vigia, com regras assinadas (**pronto**)
-7. Áudio: gravar pelo microfone e exportar PDF com som
+7. Áudio: gravar pelo microfone e exportar PDF com som (**pronto**)
 8. Entrada com chave física e cofre de senhas
 9. Rede e VPN
 10. IA local
