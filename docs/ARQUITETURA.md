@@ -17,7 +17,8 @@ Fora do alcance por enquanto: firmware ou processador maliciosos, ataque físico
 | Segredo lido por app legítimo invadido | O app pode ver, mas não consegue enviar para fora | pronto |
 | Memória do kernel ou de outro processo | Nada: a tentativa encerra o invasor | pronto |
 | Isca | Miragem e registro de auditoria | pronto |
-| Disco roubado | Dados cifrados com chave presa ao hardware | planejado |
+| Disco roubado | Dados cifrados, com chave protegida pela conta do Windows | pronto |
+| Tela e teclado | Só a própria janela e as teclas digitadas nela | pronto |
 | Tráfego gravado hoje | Conteúdo protegido também contra computador quântico futuro | planejado |
 
 ## Isolamento (pronto)
@@ -39,7 +40,34 @@ Fora do alcance por enquanto: firmware ou processador maliciosos, ataque físico
 | `LISTAR` | mostra os acessos do próprio processo |
 | `USAR_TOKEN` | manda o cofre entregar um segredo ao objeto de destino |
 
+As chamadas da área de trabalho estão na próxima seção.
+
 A conversa entre processos usa um objeto canal, que guarda uma mensagem por vez.
+
+## Área de trabalho (pronto)
+
+A área de trabalho é um programa comum, em modo usuário. Ela junta as janelas e distribui as teclas, mas não tem handle para as gavetas. Quem decide é o kernel, por handles:
+
+| Chamada | Quem pode | Função |
+|---|---|---|
+| `JANELA`, `ATUALIZAR` | programas | abre a única janela do programa e avisa que ela mudou |
+| `EVENTO` | quem tem janela | espera tecla, clique ou aviso |
+| `ABRIR`, `GRAVAR` | Texto e Planilha | acessa as próprias gavetas |
+| `EXPORTAR` | Texto e Planilha | pede para um arquivo sair |
+| `ANEXAR`, `ENVIAR`, `MOSTRAR`, `INICIAR`, `ENCERRAR`, `LIBERAR`, `DESLIGAR` | área de trabalho | cuida das janelas, da tela e dos programas |
+| `SOLTAR`, `DESCREVER` | Segurança | solta um ataque de prova e conta o resultado |
+
+- **Imagem compartilhada só para leitura.** A área de trabalho vê a janela do programa, mas não a altera. Se o programa termina, as páginas passam a ser dela até a imagem sair da tela, para nunca haver leitura de memória devolvida.
+- **Exportar exige um clique.** O programa fica parado até a resposta, então não troca o conteúdo depois do "sim".
+- **Uma passagem só.** A máquina virtual não tem rede nem pasta compartilhada. A chave entra e os arquivos saem por uma porta serial, e o programa do lado do Windows confere tipo, tamanho e soma, escolhe o nome e nunca substitui um arquivo.
+- **Boot reprovado não abre.** Se algum ataque de prova passar, a área de trabalho não é iniciada.
+
+## Disco cifrado (pronto)
+
+- XChaCha20-Poly1305, da biblioteca RustCrypto, com nonce sorteado a cada gravação.
+- Cada gaveta tem tamanho fixo e duas cópias. O disco não revela nomes, datas, tamanhos nem quais gavetas estão em uso.
+- A posição entra na autenticação: trocar gavetas de lugar é percebido.
+- A chave é sorteada pelo Windows, guardada com DPAPI e entregue ao kernel a cada abertura. Ela não fica em claro no disco.
 
 ## Miragem (pronto)
 
@@ -80,7 +108,7 @@ Nenhum algoritmo próprio. Só padrões públicos, em bibliotecas auditadas, sem
 |---|---|
 | Troca de chaves | X25519 + ML-KEM-768 (FIPS 203) |
 | Assinatura de boot e atualizações | Ed25519 + ML-DSA-65 (FIPS 204) |
-| Disco e cofre em repouso | Cifra autenticada com chave de 256 bits |
+| Disco em repouso | XChaCha20-Poly1305, com chave de 256 bits (**pronto**) |
 | Segredo digitado, quando inevitável | Argon2id (RFC 9106) |
 
 O token do cofre é aleatório, não cifrado: não há chave nem algoritmo que o converta de volta.
@@ -112,17 +140,21 @@ Preto com rosa metálico, a partir da paleta do Panthera Roar.
 | Destaque | `#ff1fa8` |
 | Texto | `#f6eef3` |
 
-A assinatura "Powered by Mariana BS" aparece na tela de boot.
+A assinatura "Powered by Mariana BS" aparece no boot e na área de trabalho.
 
 ## Limites conhecidos
 
 - Testado só no QEMU, em um processador emulado. Nunca rodou em máquina real.
 - O kernel continua no mapa dos processos, embora inacessível. Em processador vulnerável a Meltdown, isso não basta.
 - Os endereços dos programas são fixos, sem sorteio (ASLR).
-- Só um núcleo de processador é usado, e há 4 MiB para todos os processos.
-- Cada processo pode gastar cerca de 200 ms de processador na vida inteira, o que serve à demonstração, mas não a programas de verdade.
+- Só um núcleo de processador é usado, e há 32 MiB para todos os processos.
+- Quem controla a sua conta do Windows controla tudo: pode abrir a chave, ler a memória da máquina virtual e ver a tela.
+- Quem alcança o arquivo do disco pode trocá-lo inteiro por uma cópia antiga dele, e o sistema não percebe.
+- A área de trabalho enxerga todas as janelas e pode responder pela pessoa ao pedido de exportação. Se ela for invadida, isso vale para o invasor.
+- Uma folha guarda até 16 KB de texto, cerca de cinco páginas.
+- O que é copiado não passa de um programa para outro.
 - Delegação e revogação existem no núcleo, mas ainda não são chamadas disponíveis aos programas. Quem cria tokens é só o kernel.
-- Cabem quatro miragens por boot. Depois disso, quem morde uma isca é encerrado.
+- Cabem quatro miragens ao mesmo tempo. Sem vaga, quem morde uma isca é encerrado.
 - A senha falsa rastreável só ajuda se alguém procurar o código dela em outros sistemas; essa busca não existe.
 - Sem SMEP, SMAP ou UMIP no processador, o sistema avisa no diário e continua.
 - A aleatoriedade vem só do RDRAND. Sem ele, o cofre se recusa a criar tokens.
@@ -139,7 +171,9 @@ A assinatura "Powered by Mariana BS" aparece na tela de boot.
 2. Boot UEFI e tela (**pronto**)
 3. Exceções, isolamento de memória e processos (**pronto**)
 4. Miragem completa, com demonstração de ataque (**pronto**)
-5. Disco cifrado, cofre persistente e entrada com chave física
-6. Rede e VPN
-7. IA local
-8. Navegador
+5. Área de trabalho, escritório e disco cifrado (**pronto**)
+6. Áudio: gravar pelo microfone e exportar PDF com som
+7. Entrada com chave física e cofre de senhas
+8. Rede e VPN
+9. IA local
+10. Navegador

@@ -2,11 +2,22 @@
 
 **Powered by Mariana BS**
 
-![Tela de boot do Panthera OS](docs/tela-boot.png)
+![Editor de texto aberto na área de trabalho do Panthera OS](docs/tela-texto.png)
 
-Sistema operacional experimental, escrito do zero em Rust, em que quem invade não leva nada. Não usa código do Linux nem segue o modelo do Unix.
+Sistema operacional escrito do zero em Rust, em que quem invade não leva nada. Não usa código do Linux nem segue o modelo do Unix. Abre em uma janela do Windows, com dois cliques.
 
-> **Estado atual:** o sistema dá boot por UEFI no QEMU, isola a memória e roda programas em modo usuário. A cada partida, 18 programas invasores atacam o kernel ao mesmo tempo que 3 programas honestos trabalham. Dois dos invasores caem na miragem e saem achando que venceram. É um protótipo de pesquisa, testado só no QEMU: não use para proteger dados reais. O que está planejado aparece como planejado em [docs/ARQUITETURA.md](docs/ARQUITETURA.md).
+> **Estado atual:** dá para usar. Tem área de trabalho, editor de texto, planilha, calculadora e painel de segurança, com tudo salvo em disco cifrado. Continua sendo um projeto experimental, sem auditoria externa e testado só no QEMU: não guarde nele a única cópia de nada importante.
+
+## Os programas
+
+| Programa | O que faz |
+|---|---|
+| Texto | Oito folhas que se salvam sozinhas, títulos, desfazer, copiar e colar entre trechos da folha, e PDF **sem metadados** |
+| Planilha | Oito abas, contas decimais exatas, `SOMA`, `MÉDIA`, `MÍNIMO`, `MÁXIMO`, `CONTAR` e `SE`, e CSV que o Excel abre sem executar nada |
+| Calculadora | 0,1 + 0,2 = 0,3, de verdade |
+| Segurança | Solta 19 invasores reais contra o sistema em uso e mostra o que aconteceu com cada um |
+
+Nenhum arquivo sai sem um clique seu em uma pergunta feita pelo sistema. Os que saem ficam em `Panthera OS\Exportados`, na sua pasta de usuário.
 
 ## A ideia
 
@@ -16,6 +27,18 @@ Sistema operacional experimental, escrito do zero em Rust, em que quem invade n�
 4. **Invasor cai na miragem.** Ao tocar numa isca, o processo perde todo poder real e passa a receber respostas falsas.
 
 ## O que já funciona
+
+### Área de trabalho
+
+![Os invasores, soltos com o sistema em uso](docs/tela-seguranca.png)
+
+| Peça | O que garante |
+|---|---|
+| Janelas | Um programa só desenha na própria janela, e o nome no título é dado pelo sistema |
+| Teclado | Cada tecla vai a um só programa, o da frente |
+| Gavetas | O Texto não alcança os dados da Planilha, nem a área de trabalho alcança os dos dois |
+| Disco | Cifrado e autenticado; quem altera um byte por fora é percebido, e faltar luz preserva a versão anterior |
+| Quedas | Se um programa ou a própria área de trabalho cair, os outros continuam abertos |
 
 ### Kernel
 
@@ -36,7 +59,7 @@ Sistema operacional experimental, escrito do zero em Rust, em que quem invade n�
 | Mundo próprio | Quem morde uma isca perde todo acesso real e continua em um mundo falso só dele |
 | Sem contradição | O que ele já leu não muda, o que escreve fica escrito, e handle inventado continua recusado |
 | Senhas rastreáveis | Toda senha falsa carrega um código exclusivo: se aparecer em outro lugar, sabe-se quem levou |
-| Dossiê | O kernel registra o passeio e só o mostra no diário |
+| Dossiê | O kernel registra o passeio e só o mostra no diário e no painel de segurança |
 
 ### Núcleo de segurança
 
@@ -53,19 +76,17 @@ O crate `nucleo` toma as decisões de segurança. É `no_std`, não tem dependê
 
 A pantera faz piada na tela de boot e comenta os bastidores da miragem na porta serial. O invasor nunca lê os comentários. Quando algo falha, a mensagem é séria.
 
-## Rodar
+## Instalar
 
 Precisa de Windows, Rust com o alvo `x86_64-unknown-uefi` e QEMU em `C:\Program Files\qemu`.
 
 ```powershell
-.\rodar.ps1
+.\instalar.ps1 -Atalho
 ```
 
-Para rodar sem janela e salvar a tela: `.\rodar.ps1 -Foto tela.png`. O script termina com erro se o boot falhar.
+Isso compila tudo, monta a pasta `pronto` e cria o ícone na área de trabalho. A abertura leva uns 10 segundos, porque o sistema se ataca antes de deixar você entrar.
 
-Para fotografar a demonstração da miragem, que aparece depois do relatório: `.\rodar.ps1 -Foto tela.png -Cena miragem`.
-
-Para quebrar o kernel de propósito e ver as proteções dele: `.\rodar.ps1 -Foto tela.png -Falha pilha` (ou `codigo`, `dados`, `nulo`). Nesse caso, o esperado é o script terminar com erro e mostrar o pânico.
+**Cópia de segurança:** seus dados ficam em `Panthera OS\gavetas.img`, e a chave em `chave.bin`, protegida pela sua conta do Windows. Um não abre sem o outro, e a chave não abre em outra conta ou computador. Para guardar algo fora daqui, exporte.
 
 ## Testar
 
@@ -74,6 +95,8 @@ cargo test
 ```
 
 Cada teste em `nucleo/tests/ataques.rs` é um ataque que precisa fracassar, e cada teste em `miragem/tests/desconfiado.rs` tenta desmascarar o mundo falso. Os ataques de verdade, contra o kernel rodando, estão em `programas/src/bin/invasor.rs`.
+
+Para testar só o boot, sem janela: `.\rodar.ps1 -Foto tela.png`. O script termina com erro se o boot falhar. Para quebrar o kernel de propósito e ver as proteções dele, acrescente `-Falha pilha` (ou `codigo`, `dados`, `nulo`); nesse caso, o esperado é terminar com erro e mostrar o pânico.
 
 ## Limites
 
