@@ -50,17 +50,33 @@ A área de trabalho é um programa comum, em modo usuário. Ela junta as janelas
 
 | Chamada | Quem pode | Função |
 |---|---|---|
-| `JANELA`, `ATUALIZAR` | programas | abre a única janela do programa e avisa que ela mudou |
+| `JANELA`, `ATUALIZAR`, `REDIMENSIONAR` | programas e área de trabalho | abre a única janela do programa, avisa que ela mudou e troca o tamanho |
 | `EVENTO` | quem tem janela | espera tecla, clique ou aviso |
 | `ABRIR`, `GRAVAR` | Texto e Planilha | acessa as próprias gavetas |
 | `EXPORTAR` | Texto e Planilha | pede para um arquivo sair |
 | `ANEXAR`, `ENVIAR`, `MOSTRAR`, `INICIAR`, `ENCERRAR`, `LIBERAR`, `DESLIGAR` | área de trabalho | cuida das janelas, da tela e dos programas |
-| `SOLTAR`, `DESCREVER` | Segurança | solta um ataque de prova e conta o resultado |
+| `SOLTAR`, `DESCREVER` | Vigia e o comando `soltar invasores` | solta os ataques de prova e conta o resultado |
+| `VIGIAR`, `MOSTRAR_PASTA` | Vigia e alguns comandos | lê os relatos e abre a pasta de exame no Windows |
+| `EXECUTAR`, `OUVIR`, `DIZER` | Terminal e comandos | inicia um comando e recebe a resposta dele |
+| `LAUDAR` | cela | entrega o laudo de um arquivo |
 
 - **Imagem compartilhada só para leitura.** A área de trabalho vê a janela do programa, mas não a altera. Se o programa termina, as páginas passam a ser dela até a imagem sair da tela, para nunca haver leitura de memória devolvida.
 - **Exportar exige um clique.** O programa fica parado até a resposta, então não troca o conteúdo depois do "sim".
-- **Uma passagem só.** A máquina virtual não tem rede nem pasta compartilhada. A chave entra e os arquivos saem por uma porta serial, e o programa do lado do Windows confere tipo, tamanho e soma, escolhe o nome e nunca substitui um arquivo.
+- **Passagem estreita.** A máquina virtual não tem rede nem pasta compartilhada. Os arquivos para examinar entram por um disco virtual que recusa gravação. A chave entra, e arquivos e alertas saem, por uma porta serial, e o programa do lado do Windows confere tipo, tamanho e soma, escolhe o nome e nunca substitui um arquivo.
 - **Boot reprovado não abre.** Se algum ataque de prova passar, a área de trabalho não é iniciada.
+
+## Terminal (pronto)
+
+Cada comando é um processo novo. O kernel, e não o Terminal, escolhe os acessos dele, conforme o comando: `mostrar 1` só lê a folha 1, e `quanto é` não alcança nada. Cada comando depende de um Enter da pessoa, então um Terminal invadido não executa comandos sozinho. Qualquer Enter no Terminal conta, mesmo o que ele resolve por conta própria.
+
+## Vigia (pronto)
+
+- **Sinais.** O kernel conta ao motor cada recusa, falha, isca e gravação. O motor soma pesos por processo e reage ao passar do limite.
+- **Sequestro de documentos.** Trocar um texto por algo sem relação com ele é um sinal. Na terceira troca seguida, a gravação é recusada e as anteriores são desfeitas a partir da segunda cópia de cada gaveta.
+- **Cela.** Cada arquivo do Windows é examinado por um processo novo, que só pode entregar um laudo de tamanho fixo. O kernel nunca interpreta o arquivo. Arquivo que derruba a cela é tratado como perigoso.
+- **Lado do Windows.** O abridor trata o que vem do sistema como suspeito. Ele só muda arquivos de pasta, sem apagar, alterar nem substituir.
+- **Regras.** O pacote é texto com limite de tamanho, e uma regra que acusaria arquivos comuns é recusada. A versão aceita fica no disco cifrado, para impedir a volta de um pacote antigo.
+- **Assinatura.** LMS com SHA-256 (RFC 8554), que resiste a computador quântico e só depende de uma função de hash. A implementação é própria e confere com o vetor oficial, mas não passou por auditoria. Cada folha da chave só pode ser usada uma vez; o assinador marca a folha como gasta antes de assinar.
 
 ## Disco cifrado (pronto)
 
@@ -102,12 +118,13 @@ PIN de coação e volume oculto já existem em outros produtos. A novidade busca
 
 ## Criptografia (planejado)
 
-Nenhum algoritmo próprio. Só padrões públicos, em bibliotecas auditadas, sempre em modo híbrido: é preciso quebrar o clássico **e** o pós-quântico.
+Nenhum algoritmo próprio, só padrões públicos. Nas trocas de chaves e no boot, em modo híbrido: é preciso quebrar o clássico **e** o pós-quântico.
 
 | Uso | Escolha |
 |---|---|
 | Troca de chaves | X25519 + ML-KEM-768 (FIPS 203) |
-| Assinatura de boot e atualizações | Ed25519 + ML-DSA-65 (FIPS 204) |
+| Assinatura do boot | Ed25519 + ML-DSA-65 (FIPS 204) |
+| Assinatura das regras do Vigia | LMS com SHA-256 (RFC 8554) (**pronto**) |
 | Disco em repouso | XChaCha20-Poly1305, com chave de 256 bits (**pronto**) |
 | Segredo digitado, quando inevitável | Argon2id (RFC 9106) |
 
@@ -147,9 +164,11 @@ A assinatura "Powered by Mariana BS" aparece no boot e na área de trabalho.
 - Testado só no QEMU, em um processador emulado. Nunca rodou em máquina real.
 - O kernel continua no mapa dos processos, embora inacessível. Em processador vulnerável a Meltdown, isso não basta.
 - Os endereços dos programas são fixos, sem sorteio (ASLR).
-- Só um núcleo de processador é usado, e há 32 MiB para todos os processos.
+- Só um núcleo de processador é usado, e há 160 MiB para todos os processos.
 - Quem controla a sua conta do Windows controla tudo: pode abrir a chave, ler a memória da máquina virtual e ver a tela.
-- Quem alcança o arquivo do disco pode trocá-lo inteiro por uma cópia antiga dele, e o sistema não percebe.
+- Quem alcança o arquivo do disco pode trocá-lo inteiro por uma cópia antiga dele, e o sistema não percebe. Isso também traz de volta as regras antigas do Vigia.
+- O Vigia trabalha com regras e pistas. Um arquivo feito para não se parecer com nada conhecido passa, assim como o que estiver dentro de um ZIP: nele, só os nomes são vistos.
+- Um sistema invadido pode mentir nos laudos e nos alertas que manda ao Windows.
 - A área de trabalho enxerga todas as janelas e pode responder pela pessoa ao pedido de exportação. Se ela for invadida, isso vale para o invasor.
 - Uma folha guarda até 16 KB de texto, cerca de cinco páginas.
 - O que é copiado não passa de um programa para outro.
@@ -172,8 +191,9 @@ A assinatura "Powered by Mariana BS" aparece no boot e na área de trabalho.
 3. Exceções, isolamento de memória e processos (**pronto**)
 4. Miragem completa, com demonstração de ataque (**pronto**)
 5. Área de trabalho, escritório e disco cifrado (**pronto**)
-6. Áudio: gravar pelo microfone e exportar PDF com som
-7. Entrada com chave física e cofre de senhas
-8. Rede e VPN
-9. IA local
-10. Navegador
+6. Terminal e Vigia, com regras assinadas (**pronto**)
+7. Áudio: gravar pelo microfone e exportar PDF com som
+8. Entrada com chave física e cofre de senhas
+9. Rede e VPN
+10. IA local
+11. Navegador

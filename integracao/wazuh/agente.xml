@@ -1,0 +1,5 @@
+<!-- No ossec.conf do agente Windows. Troque SEU_USUARIO. -->
+<localfile>
+  <log_format>json</log_format>
+  <location>C:\Users\SEU_USUARIO\Panthera OS\alertas.json</location>
+</localfile>

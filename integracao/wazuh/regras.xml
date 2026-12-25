@@ -1,0 +1,22 @@
+<!-- No servidor, em /var/ossec/etc/rules/panthera.xml. Confira se os números estão livres. -->
+<group name="panthera,xdr,">
+  <rule id="110600" level="3">
+    <decoded_as>json</decoded_as>
+    <field name="panthera.gravidade">\.+</field>
+    <description>Panthera OS: $(panthera.titulo) ($(panthera.quem))</description>
+  </rule>
+
+  <rule id="110601" level="6">
+    <if_sid>110600</if_sid>
+    <field name="panthera.teste">^nao$</field>
+    <field name="panthera.gravidade" type="pcre2">^[5-9]$</field>
+    <description>Panthera OS: $(panthera.titulo) ($(panthera.quem)). Reação: $(panthera.reacao)</description>
+  </rule>
+
+  <rule id="110602" level="12">
+    <if_sid>110600</if_sid>
+    <field name="panthera.teste">^nao$</field>
+    <field name="panthera.gravidade" type="pcre2">^1[0-5]$</field>
+    <description>Panthera OS: $(panthera.titulo) ($(panthera.quem)). Reação: $(panthera.reacao)</description>
+  </rule>
+</group>

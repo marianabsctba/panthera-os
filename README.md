@@ -4,9 +4,9 @@
 
 ![Editor de texto aberto na área de trabalho do Panthera OS](docs/tela-texto.png)
 
-Sistema operacional escrito do zero em Rust, em que quem invade não leva nada. Não usa código do Linux nem segue o modelo do Unix. Abre em uma janela do Windows, com dois cliques.
+Sistema operacional escrito do zero em Rust, em que quem invade não leva nada. Não usa código do Linux nem segue o modelo do Unix. Abre no Windows, em tela cheia, com dois cliques.
 
-> **Estado atual:** dá para usar. Tem área de trabalho, editor de texto, planilha, calculadora e painel de segurança, com tudo salvo em disco cifrado. Continua sendo um projeto experimental, sem auditoria externa e testado só no QEMU: não guarde nele a única cópia de nada importante.
+> **Estado atual:** dá para usar. Tem área de trabalho, editor de texto, planilha, calculadora, terminal e um XDR próprio, o Vigia, com tudo salvo em disco cifrado. Continua sendo um projeto experimental, sem auditoria externa e testado só no QEMU: não guarde nele a única cópia de nada importante.
 
 ## Os programas
 
@@ -15,9 +15,12 @@ Sistema operacional escrito do zero em Rust, em que quem invade não leva nada. 
 | Texto | Oito folhas que se salvam sozinhas, títulos, desfazer, copiar e colar entre trechos da folha, e PDF **sem metadados** |
 | Planilha | Oito abas, contas decimais exatas, `SOMA`, `MÉDIA`, `MÍNIMO`, `MÁXIMO`, `CONTAR` e `SE`, e CSV que o Excel abre sem executar nada |
 | Calculadora | 0,1 + 0,2 = 0,3, de verdade |
-| Segurança | Solta 19 invasores reais contra o sistema em uso e mostra o que aconteceu com cada um |
+| Terminal | Comandos em português. Cada um nasce sem acesso a nada e só recebe o que você citou |
+| Vigia | Acompanha os programas, examina arquivos do Windows e solta 21 ataques reais contra o sistema em uso |
 
 Nenhum arquivo sai sem um clique seu em uma pergunta feita pelo sistema. Os que saem ficam em `Panthera OS\Exportados`, na sua pasta de usuário.
+
+Para sair da tela cheia, use `Ctrl+Alt+F`.
 
 ## A ideia
 
@@ -28,9 +31,41 @@ Nenhum arquivo sai sem um clique seu em uma pergunta feita pelo sistema. Os que 
 
 ## O que já funciona
 
-### Área de trabalho
+### Vigia
 
-![Os invasores, soltos com o sistema em uso](docs/tela-seguranca.png)
+![Os invasores, soltos com o sistema em uso](docs/tela-vigia.png)
+
+| Peça | O que faz |
+|---|---|
+| Comportamento | Junta os sinais de cada programa em um só incidente, com a técnica do MITRE ATT&CK |
+| Reação | Encerra quem insiste. Se um programa cifrar três documentos em seguida, ele é encerrado e as versões anteriores voltam |
+| Exame de arquivos | Um arquivo solto em `Panthera OS\Examinar` é examinado em uma cela, sem ser executado. Os perigosos vão para `Quarentena` |
+| Alertas | Saem em JSON, para o [Wazuh](integracao/wazuh/LEIA-ME.md) ler |
+
+**O Vigia não substitui o antivírus do Windows.** Ele procura comportamentos e sinais conhecidos em arquivos de até 8 MB. Não encontrar nada não quer dizer que o arquivo é seguro.
+
+#### Atualizar as regras
+
+Um pacote só acrescenta regras, nunca código. O sistema aceita apenas pacotes com a sua assinatura e mais novos que o atual.
+
+1. Copie `regras/regras-1.txt`, mude a versão e a data e escreva as regras novas.
+2. Assine:
+
+```powershell
+.\target\release\assinador.exe assinar regras\regras-2.txt regras\regras-2.regras
+```
+
+3. Copie o `.regras` para `Panthera OS\Regras`, com o sistema aberto.
+
+A chave secreta fica em `Panthera OS - chave das regras`, na sua pasta de usuário, protegida pela sua conta do Windows. Ela assina até 1024 pacotes. Se ela se perder, é preciso criar outra e instalar o sistema de novo. Não copie essa pasta para usar em dois lugares: repetir uma assinatura enfraquece a chave.
+
+### Terminal
+
+![Terminal com comandos em português](docs/tela-terminal.png)
+
+Não há root, caminho de arquivo nem encadeamento de comandos. Antes da resposta, o sistema mostra o que o comando pôde alcançar. Escreva `ajuda` para ver a lista.
+
+### Área de trabalho
 
 | Peça | O que garante |
 |---|---|
@@ -59,7 +94,7 @@ Nenhum arquivo sai sem um clique seu em uma pergunta feita pelo sistema. Os que 
 | Mundo próprio | Quem morde uma isca perde todo acesso real e continua em um mundo falso só dele |
 | Sem contradição | O que ele já leu não muda, o que escreve fica escrito, e handle inventado continua recusado |
 | Senhas rastreáveis | Toda senha falsa carrega um código exclusivo: se aparecer em outro lugar, sabe-se quem levou |
-| Dossiê | O kernel registra o passeio e só o mostra no diário e no painel de segurança |
+| Dossiê | O kernel registra o passeio e só o mostra no diário e no Vigia |
 
 ### Núcleo de segurança
 
@@ -94,7 +129,7 @@ Isso compila tudo, monta a pasta `pronto` e cria o ícone na área de trabalho. 
 cargo test
 ```
 
-Cada teste em `nucleo/tests/ataques.rs` é um ataque que precisa fracassar, e cada teste em `miragem/tests/desconfiado.rs` tenta desmascarar o mundo falso. Os ataques de verdade, contra o kernel rodando, estão em `programas/src/bin/invasor.rs`.
+Cada teste em `nucleo/tests/ataques.rs` é um ataque que precisa fracassar, e cada teste em `miragem/tests/desconfiado.rs` tenta desmascarar o mundo falso. Os ataques de verdade, contra o kernel rodando, estão em `programas/src/bin/invasor.rs`. Os de `vigia/tests` conferem as regras, a assinatura e os arquivos honestos que não podem ser acusados.
 
 Para testar só o boot, sem janela: `.\rodar.ps1 -Foto tela.png`. O script termina com erro se o boot falhar. Para quebrar o kernel de propósito e ver as proteções dele, acrescente `-Falha pilha` (ou `codigo`, `dados`, `nulo`); nesse caso, o esperado é terminar com erro e mostrar o pânico.
 
