@@ -17,7 +17,7 @@ Fora do alcance por enquanto: firmware ou processador maliciosos, ataque físico
 | Segredo lido por app legítimo invadido | O app pode ver, mas não consegue enviar para fora | pronto |
 | Memória do kernel ou de outro processo | Nada: a tentativa encerra o invasor | pronto |
 | Isca | Miragem e registro de auditoria | pronto |
-| Disco roubado | Dados cifrados, com chave protegida pela conta do Windows | pronto |
+| Disco roubado | Dados cifrados. A chave depende da conta do Windows ou, no pendrive, da frase | pronto |
 | Tela e teclado | Só a própria janela e as teclas digitadas nela | pronto |
 | Microfone | Nada: ligar depende de um clique, e nenhum programa recebe o som | pronto |
 | Tráfego gravado hoje | Conteúdo protegido também contra computador quântico futuro | planejado |
@@ -94,7 +94,26 @@ Cada comando é um processo novo. O kernel, e não o Terminal, escolhe os acesso
 - XChaCha20-Poly1305, da biblioteca RustCrypto, com nonce sorteado a cada gravação.
 - Cada gaveta tem tamanho fixo e duas cópias. O disco não revela nomes, datas, tamanhos nem quais gavetas estão em uso.
 - A posição entra na autenticação: trocar gavetas de lugar é percebido.
-- A chave é sorteada pelo Windows, guardada com DPAPI e entregue ao kernel a cada abertura. Ela não fica em claro no disco.
+- No Windows, a chave é sorteada por ele, guardada com DPAPI e entregue ao kernel a cada abertura. Ela não fica em claro no disco.
+
+## Pendrive (pronto)
+
+O kernel decide sozinho onde está. Se o abridor do Windows responder pela porta serial, usa os discos virtuais dele. Se não, procura o próprio pendrive. Sem nenhum dos dois, abre em demonstração, sem salvar.
+
+| Parte | Tamanho | Conteúdo |
+|---|---|---|
+| Exportados | 128 MB, FAT16 | O que a pessoa deixou sair, legível em qualquer computador |
+| Partida | 16 MB, FAT16 | O sistema. É também a imagem de partida do DVD |
+| Dados | 26 MB | A tranca, as gavetas e as gravações |
+
+- **Só o próprio pendrive.** O sistema só grava em um aparelho USB cuja tabela de partes e cuja ficha sejam exatamente as da pantera. Não existe driver para NVMe ou SATA.
+- **Frase sorteada.** São 72 bits, em quatro palavras inventadas. Ninguém escolhe a própria, porque frases escolhidas são fáceis de adivinhar.
+- **Tranca.** A frase passa por 200 mil voltas de PBKDF2 e abre uma chave de disco sorteada. Assim, uma chave física poderá ser acrescentada sem cifrar tudo de novo. A tranca tem duas cópias.
+- **Nunca recriar.** Se a tranca sumir e houver dados, o sistema avisa e não grava nada.
+- **Área das gravações com ruído.** Ela é preenchida antes do primeiro uso, então não mostra quanto foi gravado.
+- **Exportar só acrescenta.** O sistema não abre, altera nem apaga arquivos. O arquivo novo só aparece na pasta depois de inteiro, e a data é sempre 1º de janeiro de 1980.
+- **USB.** O driver (xHCI) roda no kernel. A leitura do que os aparelhos dizem fica no crate `usb`, sem `unsafe`, e é testada com respostas mentirosas.
+- **Pendrive arrancado.** O programa avisa que não salvou. Ao voltar, o pendrive é reconhecido pela tranca e a gravação continua.
 
 ## Miragem (pronto)
 
@@ -172,11 +191,16 @@ A assinatura "Powered by Mariana BS" aparece no boot e na área de trabalho.
 
 ## Limites conhecidos
 
-- Testado só no QEMU, em um processador emulado. Nunca rodou em máquina real.
+- Testado só no QEMU, em um processador emulado. Nunca rodou em máquina real, nem pelo pendrive.
+- Um teclado USB malicioso digita como se fosse a pessoa, e um controlador USB comprometido alcança a memória toda, pois não há IOMMU.
+- Quem tiver o pendrive nas mãos pode trocar o sistema por um falso, que copie a frase. Sem boot assinado, não há como perceber.
+- Quem copiar o pendrive pode tentar frases à vontade, sem limite de tentativas. A defesa é o tamanho do sorteio.
+- Quem perder a frase perde os dados.
+- No pendrive, não há som sem placa AC97, suporte a touchpad I2C, exame de arquivos nem atualização do sistema sem apagar os dados. Hub USB 3 nunca foi testado.
 - O kernel continua no mapa dos processos, embora inacessível. Em processador vulnerável a Meltdown, isso não basta.
 - Os endereços dos programas são fixos, sem sorteio (ASLR).
 - Só um núcleo de processador é usado, e há 160 MiB para todos os processos.
-- Quem controla a sua conta do Windows controla tudo: pode abrir a chave, ler a memória da máquina virtual e ver a tela.
+- No modo Windows, quem controla a sua conta controla tudo: pode abrir a chave, ler a memória da máquina virtual e ver a tela.
 - Quem alcança o arquivo do disco pode trocá-lo inteiro por uma cópia antiga dele, e o sistema não percebe. Isso também traz de volta as regras antigas do Vigia.
 - O Vigia trabalha com regras e pistas. Um arquivo feito para não se parecer com nada conhecido passa, assim como o que estiver dentro de um ZIP: nele, só os nomes são vistos.
 - Um sistema invadido pode mentir nos laudos e nos alertas que manda ao Windows.
@@ -209,7 +233,8 @@ A assinatura "Powered by Mariana BS" aparece no boot e na área de trabalho.
 5. Área de trabalho, escritório e disco cifrado (**pronto**)
 6. Terminal e Vigia, com regras assinadas (**pronto**)
 7. Áudio: gravar pelo microfone e exportar PDF com som (**pronto**)
-8. Entrada com chave física e cofre de senhas
-9. Rede e VPN
-10. IA local
-11. Navegador
+8. Pendrive e DVD que ligam sem o Windows (**pronto**, falta um computador de verdade)
+9. Entrada com chave física e cofre de senhas
+10. Rede e VPN
+11. IA local
+12. Navegador

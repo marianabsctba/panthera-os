@@ -4,9 +4,9 @@
 
 ![Editor de texto aberto na área de trabalho do Panthera OS](docs/tela-texto.png)
 
-Sistema operacional escrito do zero em Rust, em que quem invade não leva nada. Não usa código do Linux nem segue o modelo do Unix. Abre no Windows, em tela cheia, com dois cliques.
+Sistema operacional escrito do zero em Rust, em que quem invade não leva nada. Não usa código do Linux nem segue o modelo do Unix. Abre no Windows, em tela cheia, com dois cliques, ou liga por um pendrive, sem Windows nenhum.
 
-> **Estado atual:** dá para usar. Tem área de trabalho, editor de texto, planilha, calculadora, terminal e um XDR próprio, o Vigia, com tudo salvo em disco cifrado. Continua sendo um projeto experimental, sem auditoria externa e testado só no QEMU: não guarde nele a única cópia de nada importante.
+> **Estado atual:** dá para usar. Tem área de trabalho, editor de texto, planilha, calculadora, terminal e um XDR próprio, o Vigia, com tudo salvo em disco cifrado. Continua sendo um projeto experimental, sem auditoria externa e testado só em máquina virtual: **ainda não ligou em um computador de verdade**. Não guarde nele a única cópia de nada importante.
 
 ## Os programas
 
@@ -20,7 +20,7 @@ Sistema operacional escrito do zero em Rust, em que quem invade não leva nada. 
 
 Nenhum arquivo sai sem um clique seu em uma pergunta feita pelo sistema. Os que saem ficam em `Panthera OS\Exportados`, na sua pasta de usuário.
 
-Para sair da tela cheia, use `Ctrl+Alt+F`.
+No Windows, para sair da tela cheia, use `Ctrl+Alt+F`.
 
 ## A ideia
 
@@ -142,13 +142,43 @@ Isso compila tudo, monta a pasta `pronto` e cria o ícone na área de trabalho. 
 
 **Cópia de segurança:** seus dados ficam em `Panthera OS\gavetas.img`, e a chave em `chave.bin`, protegida pela sua conta do Windows. Um não abre sem o outro, e a chave não abre em outra conta ou computador. Para guardar algo fora daqui, exporte.
 
+## Usar em um pendrive
+
+![Primeira ligada pelo pendrive, com a frase sorteada](docs/tela-frase.png)
+
+O pendrive leva o sistema e os seus dados cifrados. Os discos do computador não são lidos nem alterados.
+
+```powershell
+.\instalar.ps1 -Iso
+```
+
+Isso cria `pronto\PantheraOS.iso`. Para usar:
+
+1. Grave a imagem em um pendrive de 1 GB ou mais, com o Rufus (modo **Imagem DD**) ou o balenaEtcher. **Tudo o que estiver no pendrive é apagado.**
+2. Ligue o computador pelo pendrive, no menu de boot. O Secure Boot precisa estar desligado, porque o sistema ainda não é assinado.
+3. Na primeira vez, o sistema sorteia uma frase de quatro palavras. Anote em papel: **sem ela, os dados se perdem**, e não há recuperação.
+
+**Antes de desligar o Secure Boot, tenha em mãos a chave de recuperação do BitLocker.** O Windows pode pedi-la na próxima vez que ligar.
+
+O que você exporta aparece no Windows, na parte do pendrive chamada `PANTHERA`. Ali os arquivos não ficam cifrados. Se o Windows oferecer para formatar o pendrive, recuse.
+
+| | No Windows | No pendrive | Como DVD em máquina virtual |
+|---|---|---|---|
+| Guarda os dados | Sim | Sim | Não, só demonstra |
+| Quem guarda a chave | Sua conta do Windows | A frase no papel | |
+| Exportar | Pasta `Exportados` | Parte `PANTHERA` | Não |
+| Voz | Sim | Só com placa AC97, rara em computador real | Depende da máquina virtual |
+| Vigia | Completo | Sem exame de arquivos nem regras novas | Sem exame de arquivos nem regras novas |
+
+Precisa de um computador com UEFI de 64 bits e de teclado e mouse USB. Teclado de notebook costuma funcionar; touchpad, muitas vezes não. Gravar uma versão nova apaga os dados do pendrive: exporte antes.
+
 ## Testar
 
 ```powershell
 cargo test
 ```
 
-Cada teste em `nucleo/tests/ataques.rs` é um ataque que precisa fracassar, e cada teste em `miragem/tests/desconfiado.rs` tenta desmascarar o mundo falso. Os ataques de verdade, contra o kernel rodando, estão em `programas/src/bin/invasor.rs`. Os de `vigia/tests` conferem as regras, a assinatura e os arquivos honestos que não podem ser acusados.
+Cada teste em `nucleo/tests/ataques.rs` é um ataque que precisa fracassar, e cada teste em `miragem/tests/desconfiado.rs` tenta desmascarar o mundo falso. Os ataques de verdade, contra o kernel rodando, estão em `programas/src/bin/invasor.rs`. Os de `vigia/tests` conferem as regras, a assinatura e os arquivos honestos que não podem ser acusados. Os de `usb/tests` são aparelhos USB que mentem, e os de `pendrive/tests`, o que acontece com um pendrive achado, alterado ou arrancado.
 
 Para testar só o boot, sem janela: `.\rodar.ps1 -Foto tela.png`. O script termina com erro se o boot falhar. Para quebrar o kernel de propósito e ver as proteções dele, acrescente `-Falha pilha` (ou `codigo`, `dados`, `nulo`); nesse caso, o esperado é terminar com erro e mostrar o pânico.
 
