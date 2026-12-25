@@ -1,21 +1,38 @@
-//! Kernel do Panthera OS: boot UEFI, tela e verificação do núcleo de segurança.
+//! Kernel do Panthera OS: boot UEFI, isolamento de memória, processos e tela.
 #![no_std]
 #![no_main]
 
+mod cenario;
 mod cpu;
+mod descritores;
 mod humor;
+mod imagem;
+mod memoria;
+mod processo;
 mod provas;
+mod relogio;
 mod serial;
 mod tela;
 mod uefi;
 
+use core::cell::UnsafeCell;
 use core::fmt::Write;
 use core::panic::PanicInfo;
 
+use memoria::{Mapa, Permissao, Quadros};
+use processo::Sistema;
+use relogio::Relogio;
 use serial::Serial;
 use tela::Tela;
+use uefi::{Regiao, Video};
 
 const QUADROS_DE_BRILHO: usize = 48;
+
+/// O que o firmware entrega ao kernel, guardado enquanto a pilha muda.
+struct Partida(UnsafeCell<Option<(Video, Regiao)>>);
+// SAFETY: escrita uma vez em `efi_main` e retirada uma vez em `principal`, no mesmo processador.
+unsafe impl Sync for Partida {}
+static PARTIDA: Partida = Partida(UnsafeCell::new(None));
 
 #[no_mangle]
 extern "efiapi" fn efi_main(imagem: uefi::Handle, sistema: *const uefi::TabelaSistema) -> usize {
@@ -26,6 +43,10 @@ extern "efiapi" fn efi_main(imagem: uefi::Handle, sistema: *const uefi::TabelaSi
     let firmware = unsafe { uefi::Firmware::novo(imagem, sistema) };
     let Some(mut video) = firmware.video() else {
         let _ = writeln!(serial, "ERRO: vídeo não suportado");
+        return uefi::NAO_SUPORTADO;
+    };
+    let Some(reserva) = firmware.reservar(memoria::QUADROS) else {
+        let _ = writeln!(serial, "ERRO: memória insuficiente");
         return uefi::NAO_SUPORTADO;
     };
 
@@ -46,23 +67,116 @@ extern "efiapi" fn efi_main(imagem: uefi::Handle, sistema: *const uefi::TabelaSi
         let _ = writeln!(serial, "ERRO: o firmware não entregou a máquina");
         cpu::parar();
     }
+    cpu::desligar_interrupcoes();
+    // Daqui em diante nenhum código do firmware é chamado, nem a pilha dele é usada.
+    // SAFETY: único acesso até `principal` retirar o valor; a troca acontece uma vez só.
+    unsafe {
+        *PARTIDA.0.get() = Some((video, reserva));
+        descritores::trocar_de_pilha(principal)
+    }
+}
 
-    // Daqui em diante nenhum código do firmware é chamado.
-    tela.linha(0, "Firmware: dispensado por justa causa", true);
-    let _ = writeln!(serial, "[ok] Firmware: dispensado por justa causa");
-    let mut tudo_certo = true;
-    for (i, (texto, passou)) in provas::executar().into_iter().enumerate() {
-        tudo_certo &= passou;
-        tela.linha(i + 1, texto, passou);
-        let _ = writeln!(serial, "[{}] {texto}", if passou { "ok" } else { "FALHOU" });
+extern "sysv64" fn principal() -> ! {
+    // SAFETY: `efi_main` já terminou de escrever e não volta a rodar.
+    let (mut video, reserva) = unsafe { (*PARTIDA.0.get()).take() }.expect("partida vazia");
+    // SAFETY: única chamada, com as interrupções desligadas.
+    unsafe { descritores::instalar() };
+
+    let mut sistema = isolar(&video, reserva);
+    let mut ok = Relatorio { video: &mut video, linha: 0, tudo_certo: true };
+    ok.linha(true, "Firmware: dispensado por justa causa", "");
+
+    let provas = provas::executar();
+    for (texto, passou) in provas {
+        let _ = writeln!(Serial, "[{}] {texto}", if passou { "ok" } else { "FALHOU" });
     }
-    video.mostrar();
-    if provas::bastidores(&mut serial).is_err() {
-        tudo_certo = false;
-        let _ = writeln!(serial, "[FALHOU] A demonstração da miragem não terminou");
+    ok.linha(
+        provas.iter().all(|(_, passou)| *passou),
+        "Núcleo: 5 golpes ensaiados, 5 vexames",
+        "O núcleo de segurança falhou nas provas",
+    );
+
+    if let Some(falha) = option_env!("PANTHERA_FALHA") {
+        provocar(falha);
     }
-    let _ = writeln!(serial, "{}", if tudo_certo { "BOOT: OK" } else { "BOOT: FALHOU" });
+
+    match cenario::executar(&mut sistema) {
+        Ok(r) => {
+            ok.linha(r.memoria, "Memória: cada um no seu quadrado", "O isolamento de memória falhou");
+            ok.linha(r.honestos, "Honestos: trabalharam em paz no meio do caos", "Um programa honesto foi afetado");
+            ok.linha(r.invasores, "Invasores: 17 entraram, nenhum levou nada", "Um invasor não foi contido");
+            ok.linha(r.miragem, "Miragem: um deles ainda acha que venceu", "A miragem não funcionou");
+        }
+        Err(motivo) => ok.linha(false, "", motivo),
+    }
+    let _ = writeln!(Serial, "{}", if ok.tudo_certo { "BOOT: OK" } else { "BOOT: FALHOU" });
     cpu::parar()
+}
+
+/// Troca as tabelas do firmware pelas do kernel e liga as proteções do processador.
+fn isolar(video: &Video, reserva: Regiao) -> Sistema {
+    let (base, tamanho) = (reserva.base, reserva.paginas * memoria::PAGINA);
+    // SAFETY: a reserva foi alocada para isto, e o firmware deixou toda a memória em identidade.
+    let mut quadros = unsafe { Quadros::novos(reserva) };
+    let mut mapa = Mapa::novo(&mut quadros).expect("sem memória para o mapa");
+    imagem::mapear(&mut mapa, &mut quadros).expect("imagem do kernel");
+    mapa.mapear_kernel(&mut quadros, base, tamanho, Permissao::Escrita).expect("reserva");
+    for (inicio, tamanho) in video.memoria() {
+        mapa.mapear_kernel(&mut quadros, inicio, tamanho, Permissao::Escrita).expect("vídeo");
+    }
+    mapa.mapear_kernel(&mut quadros, relogio::pagina(), memoria::PAGINA, Permissao::Dispositivo)
+        .expect("relógio");
+
+    // SAFETY: o mapa inclui código, dados, pilhas, reserva, vídeo e relógio.
+    let p = unsafe { cpu::ativar(mapa.raiz()) }.unwrap_or_else(|motivo| panic!("{motivo}"));
+    let sim = |b| if b { "sim" } else { "NÃO, este processador não tem" };
+    let _ = writeln!(Serial, "memória: SMEP {}, SMAP {}, UMIP {}", sim(p.smep), sim(p.smap), sim(p.umip));
+    // SAFETY: a página do relógio acabou de ser mapeada, e esta é a única chamada.
+    let relogio = unsafe { Relogio::iniciar(descritores::VETOR_RELOGIO, descritores::VETOR_ESPURIO) };
+    Sistema::novo(mapa, quadros, relogio)
+}
+
+struct Relatorio<'a> {
+    video: &'a mut Video,
+    linha: usize,
+    tudo_certo: bool,
+}
+
+impl Relatorio<'_> {
+    /// Mostra um resultado na tela e no diário.
+    fn linha(&mut self, passou: bool, certo: &str, errado: &str) {
+        let texto = if passou { certo } else { errado };
+        let (largura, altura) = self.video.tamanho();
+        Tela::nova(self.video.quadro(), largura, altura).linha(self.linha, texto, passou);
+        self.video.mostrar();
+        self.linha += 1;
+        self.tudo_certo &= passou;
+        let _ = writeln!(Serial, "[{}] {texto}", if passou { "ok" } else { "FALHOU" });
+    }
+}
+
+/// Quebra o kernel de propósito, para testar as proteções contra os erros dele mesmo.
+/// Só existe quando compilado com a variável `PANTHERA_FALHA`.
+fn provocar(falha: &str) {
+    #[allow(unconditional_recursion)]
+    #[inline(never)]
+    fn afundar(n: u64) -> u64 {
+        let peso = core::hint::black_box([n; 64]);
+        afundar(peso[0] + 1) + peso[1]
+    }
+    let codigo = provocar as *const () as *mut u8;
+    // SAFETY: nenhuma; o objetivo é justamente provocar a exceção.
+    unsafe {
+        match falha {
+            "codigo" => codigo.write_volatile(0xC3),
+            "nulo" => core::arch::asm!("mov al, [{}]", in(reg) 0u64, out("al") _),
+            "dados" => core::arch::asm!("call {}", in(reg) PARTIDA.0.get()),
+            "pilha" => {
+                core::hint::black_box(afundar(0));
+            }
+            _ => panic!("falha desconhecida"),
+        }
+    }
 }
 
 #[panic_handler]

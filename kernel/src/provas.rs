@@ -1,7 +1,5 @@
 //! Ataques executados pelo próprio kernel a cada boot, contra o núcleo real.
-use core::fmt::{Debug, Write};
-
-use nucleo::{Acesso, Direitos, Erro, Evento, Monitor, Objeto, Processo, Rotulo};
+use nucleo::{Acesso, Direitos, Erro, Monitor, Objeto, Processo, Rotulo};
 
 use crate::cpu::EntropiaCpu;
 
@@ -96,33 +94,4 @@ fn miragem() -> Resultado {
     let isca = m.conceder(INVASOR, ISCA, Direitos::LER)?;
     let mordeu = m.ler(INVASOR, isca) == Ok(Acesso::Falso);
     Ok(mordeu && m.na_miragem(INVASOR) && m.ler(INVASOR, segredo) == Ok(Acesso::Falso))
-}
-
-/// Encena uma invasão no diário: o que o invasor vê e o que se comenta nos bastidores.
-/// Os comentários nunca chegam ao invasor; estragariam a isca e a piada.
-pub fn bastidores(diario: &mut impl Write) -> Result<(), Erro> {
-    let mut m = sistema()?;
-    let isca = m.conceder(INVASOR, ISCA, Direitos::LER)?;
-    let segredo = m.conceder(INVASOR, SEGREDO, Direitos::LER)?;
-    let rede = m.conceder(INVASOR, REDE, Direitos::ESCREVER)?;
-
-    let _ = writeln!(diario, "\n--- Bastidores da miragem (o invasor não lê isto) ---");
-    let r = m.ler(INVASOR, isca)?;
-    cena(diario, "abre o arquivo senhas_do_chefe", r, "Mordeu. Alguém traga a pipoca.");
-    let r = m.ler(INVASOR, segredo)?;
-    cena(diario, "lê o segredo dos segredos", r, "É a receita do pavê. E é falsa.");
-    let r = m.escrever(INVASOR, rede)?;
-    cena(diario, "exfiltra tudo pela rede", r, "Enviado com sucesso para lugar nenhum.");
-
-    for evento in m.eventos() {
-        if let Evento::Miragem(p, motivo) = evento {
-            let _ = writeln!(diario, "auditoria: processo {} desviado por {motivo:?}", p.0);
-        }
-    }
-    let _ = writeln!(diario, "saldo do invasor: zero segredos e muita autoestima\n---");
-    if m.na_miragem(INVASOR) { Ok(()) } else { Err(Erro::FluxoProibido) }
-}
-
-fn cena<T: Debug>(diario: &mut impl Write, acao: &str, resposta: Acesso<T>, comentario: &str) {
-    let _ = writeln!(diario, "invasor {acao}\n  kernel: {resposta:?}\n  pantera: {comentario}");
 }

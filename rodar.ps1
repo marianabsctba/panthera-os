@@ -1,7 +1,8 @@
 ﻿# Compila o Panthera OS e inicia no QEMU, sem rede.
 # -Foto CAMINHO.png: roda sem janela, salva a tela e termina com erro se o boot falhar.
 # -Cpu MODELO: por exemplo "max,rdrand=off", para ver o boot sem gerador aleatório.
-param([string]$Foto, [string]$Cpu = 'max')
+# -Falha codigo|dados|nulo|pilha: quebra o kernel de propósito, para testar as proteções dele.
+param([string]$Foto, [string]$Cpu = 'max', [ValidateSet('', 'codigo', 'dados', 'nulo', 'pilha')][string]$Falha = '')
 $ErrorActionPreference = 'Stop'
 $qemu = 'C:\Program Files\qemu'
 $alvo = 'x86_64-unknown-uefi'
@@ -9,9 +10,16 @@ $saida = Join-Path $PSScriptRoot 'target\imagem'
 
 Push-Location $PSScriptRoot
 try {
+    # Os programas vêm antes: o kernel os carrega embutidos.
+    cargo build -p programas --target $alvo --release
+    if ($LASTEXITCODE) { throw 'A compilação dos programas falhou.' }
+    if ($Falha) { $env:PANTHERA_FALHA = $Falha }
     cargo build -p kernel --target $alvo --release
-    if ($LASTEXITCODE) { throw 'A compilação falhou.' }
-} finally { Pop-Location }
+    if ($LASTEXITCODE) { throw 'A compilação do kernel falhou.' }
+} finally {
+    Remove-Item Env:PANTHERA_FALHA -ErrorAction SilentlyContinue
+    Pop-Location
+}
 
 New-Item -ItemType Directory -Force "$saida\esp\EFI\BOOT" | Out-Null
 Copy-Item "$PSScriptRoot\target\$alvo\release\panthera.efi" "$saida\esp\EFI\BOOT\BOOTX64.EFI" -Force

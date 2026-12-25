@@ -112,6 +112,11 @@ impl Firmware {
         if s == SUCESSO { NonNull::new(endereco as *mut u8) } else { None }
     }
 
+    /// Reserva memória que continua do kernel depois de [`Firmware::encerrar`].
+    pub fn reservar(&self, paginas: usize) -> Option<Regiao> {
+        Some(Regiao { base: self.alocar(paginas)?.as_ptr() as u64, paginas })
+    }
+
     /// Prepara o vídeo com um quadro de rascunho do tamanho da tela.
     pub fn video(&self) -> Option<Video> {
         let mut p = null_mut();
@@ -168,6 +173,12 @@ impl Firmware {
     }
 }
 
+/// Trecho de memória física entregue ao kernel.
+pub struct Regiao {
+    pub base: u64,
+    pub paginas: usize,
+}
+
 /// Memória de vídeo e o quadro onde a imagem é montada antes de aparecer.
 pub struct Video {
     base: *mut u32,
@@ -181,6 +192,14 @@ pub struct Video {
 impl Video {
     pub fn tamanho(&self) -> (usize, usize) {
         (self.largura, self.altura)
+    }
+
+    /// Trechos de memória que o kernel precisa mapear: tela e rascunho, com tamanho em bytes.
+    pub fn memoria(&self) -> [(u64, usize); 2] {
+        [
+            (self.base as u64, self.por_linha * self.altura * 4),
+            (self.rascunho.as_ptr() as u64, self.largura * self.altura * 4),
+        ]
     }
 
     /// Quadro de rascunho, em 0xRRGGBB.

@@ -1,0 +1,24 @@
+[package]
+name = "programas"
+version = "0.1.0"
+edition = "2021"
+description = "Programas que rodam em modo usuário no Panthera OS"
+publish = false
+
+[lib]
+test = false
+doctest = false
+
+[[bin]]
+name = "app"
+test = false
+
+[[bin]]
+name = "invasor"
+test = false
+
+[dependencies]
+abi = { path = "../abi" }
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"

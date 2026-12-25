@@ -12,6 +12,7 @@ test = false
 bench = false
 
 [dependencies]
+abi = { path = "../abi" }
 nucleo = { path = "../nucleo" }
 
 [lints.rust]

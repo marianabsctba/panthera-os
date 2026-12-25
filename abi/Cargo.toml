@@ -1,0 +1,10 @@
+[package]
+name = "abi"
+version = "0.1.0"
+edition = "2021"
+description = "Contrato entre o kernel do Panthera OS e os programas"
+publish = false
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"
