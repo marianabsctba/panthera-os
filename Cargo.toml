@@ -1,7 +1,7 @@
 [workspace]
-members = ["abi", "nucleo", "miragem", "teclado", "gaveta", "escritorio", "kernel", "programas"]
+members = ["abi", "nucleo", "miragem", "teclado", "gaveta", "escritorio", "kernel", "programas", "abridor"]
 # O kernel e os programas só compilam para UEFI; `cargo test` cuida do resto.
-default-members = ["nucleo", "miragem", "teclado", "gaveta", "escritorio"]
+default-members = ["nucleo", "miragem", "teclado", "gaveta", "escritorio", "abridor"]
 resolver = "2"
 
 [profile.dev]

@@ -1,0 +1,19 @@
+[package]
+name = "abridor"
+version = "0.1.0"
+edition = "2021"
+description = "Abre o Panthera OS no Windows com dois cliques"
+publish = false
+
+[[bin]]
+name = "PantheraOS"
+path = "src/main.rs"
+
+[dependencies]
+gaveta = { path = "../gaveta" }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
