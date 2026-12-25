@@ -220,7 +220,7 @@ fn operacoes_ao_acaso_nunca_vazam_segredo() {
         let mut contem = [false; 7];
         contem[SEGREDOS.0 as usize] = true;
         for _ in 0..200 {
-            let p = if g.proximo() % 2 == 0 { APP } else { INVASOR };
+            let p = if g.proximo().is_multiple_of(2) { APP } else { INVASOR };
             let h = handles[g.proximo() as usize % handles.len()];
             match g.proximo() % 3 {
                 0 => {
@@ -236,7 +236,7 @@ fn operacoes_ao_acaso_nunca_vazam_segredo() {
                     }
                 }
                 _ => {
-                    let para = if g.proximo() % 2 == 0 { APP } else { INVASOR };
+                    let para = if g.proximo().is_multiple_of(2) { APP } else { INVASOR };
                     if let Ok(Acesso::Real(n)) = m.delegar(p, h, para, TUDO) {
                         sabe[para.0 as usize] |= sabe[p.0 as usize];
                         handles.push(n);
