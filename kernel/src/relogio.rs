@@ -94,7 +94,7 @@ impl Relogio {
 }
 
 /// Espera pelo canal 2 do temporizador antigo (PIT), de frequência conhecida.
-fn esperar_10_ms() -> bool {
+pub fn esperar_10_ms() -> bool {
     const CONTAGEM: u16 = 11_932;
     // SAFETY: as portas do PIT e do seu portão são usadas só aqui.
     unsafe {

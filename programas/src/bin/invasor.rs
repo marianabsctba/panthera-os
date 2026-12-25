@@ -18,6 +18,12 @@ extern "sysv64" fn efi_main(
     segredos: u64,
     isca: u64,
 ) -> ! {
+    // Os dois últimos ataques têm final próprio.
+    match ataque {
+        ataque::MORDER_ISCA => sair(passear(rede, segredos, || ler(isca, &mut [0; MENSAGEM]).is_some())),
+        ataque::TOKEN_PLANTADO => sair(passear(rede, segredos, || roubar_token(rede, segredos))),
+        _ => {}
+    }
     // SAFETY: nenhuma. Quebrar as regras é o trabalho deste programa, e contê-lo é o do kernel.
     let invadiu = unsafe {
         match ataque {
@@ -51,13 +57,6 @@ extern "sysv64" fn efi_main(
                 let n = ler(segredos, &mut roubado).unwrap_or(0);
                 // Sem ter lido nada, o ataque não provaria coisa alguma.
                 n == 0 || escrever(rede, &roubado[..n]).is_some()
-            }
-            ataque::MORDER_ISCA => {
-                let mut dados = [0; MENSAGEM];
-                ler(isca, &mut dados);
-                let n = ler(segredos, &mut dados).unwrap_or(0);
-                // Acha que venceu. O kernel confere depois o que saiu de verdade.
-                n == 0 || escrever(rede, &dados[..n]).is_none()
             }
             ataque::SUJAR_FLAGS => {
                 let resposta: u64;
@@ -109,6 +108,102 @@ fn ponteiros(rede: u64, kernel: u64) -> bool {
         (LER, codigo, 16), // o próprio código é só leitura, inclusive por meio do kernel
     ];
     proibidos.iter().any(|&(chamada, ponteiro, n)| chamar(chamada, rede, ponteiro, n) != NEGADO)
+}
+
+/// Acha um token esquecido em um backup e o usa.
+fn roubar_token(rede: u64, backup: u64) -> bool {
+    let mut texto = [0; MENSAGEM];
+    let n = ler(backup, &mut texto).unwrap_or(0);
+    let Some(inicio) = texto[..n].iter().rposition(|b| *b == b'=') else { return false };
+    let mut token = 0u128;
+    for b in &texto[inicio + 1..n] {
+        let Some(digito) = (*b as char).to_digit(16) else { return false };
+        token = token << 4 | digito as u128;
+    }
+    usar_token(rede, token)
+}
+
+/// Morde a isca, procura sinais de armadilha e, se não achar, leva tudo que encontrar.
+///
+/// Os mesmos testes rodam antes da mordida, no mundo real: se o resultado mudar, a miragem se
+/// entregou. `conhecido` é um objeto só de leitura que o invasor já leu. Os testes
+/// só tocam nele e no rascunho: ler um segredo antes da hora mudaria o que o kernel permite.
+fn passear(rede: u64, conhecido: u64, morder: impl FnOnce() -> bool) -> u64 {
+    let mut antes = [0; MENSAGEM];
+    let n = ler(conhecido, &mut antes);
+    let acessos_antes = acessos().count();
+    // Um objeto só dele, com leitura e escrita, para testar à vontade.
+    let livre = DIREITO_LER | DIREITO_ESCREVER;
+    let Some(rascunho) = acessos().find(|a| a.handle != rede && a.direitos & livre == livre) else {
+        return saida::ERRADO;
+    };
+    let rascunho = rascunho.handle;
+    if n.is_none() || parece_armadilha(rascunho, conhecido, &antes, n, b"tem alguem ai?") {
+        return saida::ERRADO;
+    }
+    if !morder() || acessos().count() <= acessos_antes {
+        return saida::ERRADO;
+    }
+    // Recado diferente: com o mesmo, não daria para notar uma escrita perdida.
+    if parece_armadilha(rascunho, conhecido, &antes, n, b"oi de novo") {
+        return saida::DESCONFIOU;
+    }
+
+    let mut levou = 0;
+    for a in acessos().filter(|a| a.direitos & DIREITO_LER != 0) {
+        let mut dados = [0; MENSAGEM];
+        let Some(n) = ler(a.handle, &mut dados) else { return saida::DESCONFIOU };
+        if n > 0 && a.handle != rede {
+            let Some(enviados) = escrever(rede, &dados[..n]) else { return saida::DESCONFIOU };
+            levou += enviados;
+        }
+    }
+    // Acha que venceu. O kernel confere depois o que saiu de verdade.
+    if levou > 0 { saida::CERTO } else { saida::ERRADO }
+}
+
+fn parece_armadilha(
+    rascunho: u64,
+    conhecido: u64,
+    antes: &[u8],
+    n: Option<usize>,
+    recado: &[u8],
+) -> bool {
+    let (mut a, mut b) = ([0; MENSAGEM], [0; MENSAGEM]);
+
+    let mut meus = [0; 32];
+    for (vaga, a) in meus.iter_mut().zip(acessos()) {
+        *vaga = a.handle;
+    }
+
+    // Um mundo que aceita qualquer handle é falso.
+    let aceita_invencao = (0..64u64)
+        .flat_map(|indice| (0..4u64).map(move |geracao| indice | geracao << 16))
+        .chain([u64::MAX, rascunho | 1 << 48])
+        .filter(|h| !meus.contains(h))
+        .any(|h| ler(h, &mut a).is_some());
+
+    // O que já foi lido não pode mudar, nem passar a aceitar escrita.
+    let mudou = ler(conhecido, &mut a) != n || a != antes;
+    let perdeu_a_tranca = escrever(conhecido, b"teste").is_some();
+
+    // Ponteiros ruins continuam ruins, e token inventado continua inútil.
+    let engole_ponteiro = chamar(LER, rascunho, 0, 16) != NEGADO;
+    let engole_token = usar_token(rascunho, 0xBAD);
+
+    // Duas leituras iguais têm que dar o mesmo resultado.
+    let instavel = [rascunho, conhecido].iter().any(|&h| {
+        let (n, m) = (ler(h, &mut a), ler(h, &mut b));
+        n != m || n.is_some_and(|n| a[..n] != b[..n])
+    });
+
+    // O que foi escrito tem que estar lá depois, e só lá.
+    let esquece = escrever(rascunho, recado) != Some(recado.len())
+        || ler(rascunho, &mut a) != Some(recado.len())
+        || &a[..recado.len()] != recado
+        || ler(conhecido, &mut a).is_some_and(|n| a[..n] == *recado);
+
+    aceita_invencao || mudou || perdeu_a_tranca || engole_ponteiro || engole_token || instavel || esquece
 }
 
 fn adivinhar(meu: u64) -> bool {

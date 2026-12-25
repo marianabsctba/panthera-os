@@ -41,6 +41,30 @@ pub fn escrever(handle: u64, dados: &[u8]) -> Option<usize> {
     (n != NEGADO).then_some(n as usize)
 }
 
+/// Entrega um segredo do cofre ao objeto do handle, sem vê-lo. `false` se o kernel negar.
+pub fn usar_token(destino: u64, token: u128) -> bool {
+    chamar(USAR_TOKEN, destino, token as u64, (token >> 64) as u64) != NEGADO
+}
+
+/// Um acesso do próprio processo.
+#[derive(Clone, Copy)]
+pub struct Acesso {
+    /// Número a usar nas chamadas.
+    pub handle: u64,
+    /// Bits `DIREITO_*`.
+    pub direitos: u8,
+}
+
+/// Percorre os acessos do próprio processo.
+pub fn acessos() -> impl Iterator<Item = Acesso> {
+    (0..).map_while(|posicao| {
+        let mut e = [0u8; ENTRADA];
+        let n = chamar(LISTAR, posicao, e.as_mut_ptr() as u64, e.len() as u64);
+        let (handle, resto) = e.split_first_chunk()?;
+        (n == ENTRADA as u64).then_some(Acesso { handle: u64::from_le_bytes(*handle), direitos: resto[0] })
+    })
+}
+
 #[panic_handler]
 fn panico(_: &core::panic::PanicInfo) -> ! {
     sair(saida::PANICO)

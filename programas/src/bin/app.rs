@@ -1,4 +1,4 @@
-//! Programa honesto, em dois papéis que conversam por um canal.
+//! Programa honesto: dois papéis conversam por um canal, e um terceiro paga uma conta.
 #![no_std]
 #![no_main]
 
@@ -12,8 +12,13 @@ const RECADO: &[u8] = "o pavê está na geladeira, não conta pra ninguém".as_b
 static mut PARTICULAR: [u64; 4] = [0x0AFE_71D0; 4];
 
 #[no_mangle]
-extern "sysv64" fn efi_main(papel: u64, _: u64, _: u64, console: u64, canal: u64) -> ! {
-    let certo = if papel == papel::REMETENTE { remetente(canal) } else { destinatario(console, canal) };
+extern "sysv64" fn efi_main(papel: u64, baixa: u64, alta: u64, console: u64, objeto: u64) -> ! {
+    let certo = match papel {
+        papel::REMETENTE => remetente(objeto),
+        papel::DESTINATARIO => destinatario(console, objeto),
+        papel::CLIENTE => cliente(objeto, (alta as u128) << 64 | baixa as u128),
+        _ => false,
+    };
     sair(if certo { saida::CERTO } else { saida::ERRADO })
 }
 
@@ -32,6 +37,12 @@ fn remetente(canal: u64) -> bool {
     }
     // SAFETY: idem.
     (0..4).all(|i| unsafe { read_volatile((memoria as *const u64).add(i)) } == 0xCAFE + i as u64)
+}
+
+/// Usa a credencial do banco sem nunca vê-la. O token vale uma vez só.
+fn cliente(banco: u64, token: u128) -> bool {
+    let mut espiada = [0; MENSAGEM];
+    usar_token(banco, token) && !usar_token(banco, token) && ler(banco, &mut espiada).is_none()
 }
 
 fn destinatario(console: u64, canal: u64) -> bool {

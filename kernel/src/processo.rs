@@ -1,7 +1,10 @@
 //! Processos: criação, vez de rodar, chamadas ao kernel e fim.
 use core::fmt::Write;
 
-use nucleo::{Acesso, Direitos, Erro, Handle, Monitor, Objeto, Processo, Rotulo};
+use miragem::{entrada, Miragem, Nome, Origem, Tipo, Visto, ITENS};
+use nucleo::{
+    Acesso, Direitos, Entropia, Erro, Handle, Monitor, Objeto, Processo, Rotulo, Token,
+};
 
 use crate::cpu::endereco_da_falha;
 use crate::descritores::{entrar, Contexto, VETOR_ESPURIO, VETOR_RELOGIO};
@@ -10,7 +13,9 @@ use crate::relogio::Relogio;
 use crate::serial::Serial;
 
 pub const MAX_PROCESSOS: usize = 24;
-pub const MAX_OBJETOS: usize = 8;
+pub const MAX_OBJETOS: usize = 10;
+/// Mundos falsos por boot. Se acabarem, quem morder uma isca é encerrado.
+const MAX_MIRAGENS: usize = 4;
 /// Pulsos do relógio que um processo pode gastar na vida: cerca de 200 ms.
 const ORCAMENTO: u32 = 40;
 const TOPO_DA_PILHA: u64 = INICIO_USUARIO + 0x4000_0000;
@@ -36,6 +41,8 @@ pub enum Fim {
     Excecao { vetor: u64, erro: u64, endereco: u64 },
     TempoEsgotado,
     ContextoImpossivel,
+    /// Mordeu a isca, mas não havia como montar um mundo falso para ele.
+    SemMiragem,
 }
 
 #[derive(Clone, Copy)]
@@ -58,14 +65,38 @@ enum Rumo {
     Encerrar(Fim),
 }
 
+/// Por que uma chamada não foi atendida.
+enum Recusa {
+    Negado,
+    /// O processo não pode continuar.
+    Fatal(Fim),
+}
+
+impl From<Erro> for Recusa {
+    fn from(_: Erro) -> Self {
+        Self::Negado
+    }
+}
+
+/// Resposta ainda na memória do kernel.
+type Mensagem = [u8; abi::MENSAGEM];
+
 #[derive(Clone, Copy)]
 struct Conteudo {
-    dados: [u8; abi::MENSAGEM],
+    nome: Nome,
+    tipo: Tipo,
+    dados: Mensagem,
     tamanho: usize,
     escritas: usize,
 }
 
-const VAZIO: Conteudo = Conteudo { dados: [0; abi::MENSAGEM], tamanho: 0, escritas: 0 };
+const VAZIO: Conteudo = Conteudo {
+    nome: Nome::novo(""),
+    tipo: Tipo::Comum,
+    dados: [0; abi::MENSAGEM],
+    tamanho: 0,
+    escritas: 0,
+};
 
 /// Objeto cujas escritas aparecem no diário.
 pub const CONSOLE: Objeto = Objeto(0);
@@ -78,6 +109,11 @@ pub struct Sistema {
     processos: [Option<EmExecucao>; MAX_PROCESSOS],
     desfechos: [Option<Desfecho>; MAX_PROCESSOS],
     conteudos: [Conteudo; MAX_OBJETOS],
+    /// O que cada processo já viu de cada objeto, para a miragem não se contradizer.
+    vistos: [[Option<Visto>; MAX_OBJETOS]; MAX_PROCESSOS],
+    miragens: [Option<(Processo, Miragem)>; MAX_MIRAGENS],
+    semente: u64,
+    pulsos: u64,
 }
 
 impl Sistema {
@@ -91,14 +127,59 @@ impl Sistema {
             processos: [const { None }; MAX_PROCESSOS],
             desfechos: [None; MAX_PROCESSOS],
             conteudos: [VAZIO; MAX_OBJETOS],
+            vistos: [[None; MAX_OBJETOS]; MAX_PROCESSOS],
+            miragens: [const { None }; MAX_MIRAGENS],
+            semente: 0,
+            pulsos: 0,
         }
     }
 
-    pub fn criar_objeto(&mut self, o: Objeto, rotulo: Rotulo, isca: bool, dados: &[u8]) -> Result<(), Erro> {
+    /// Escolhe a semente dos mundos falsos deste boot.
+    pub fn semear(&mut self, entropia: &mut impl Entropia) -> Result<(), Erro> {
+        self.semente = entropia.sortear().ok_or(Erro::SemEntropia)? as u64;
+        Ok(())
+    }
+
+    pub fn tokenizar(
+        &mut self,
+        segredo: &[u8],
+        dono: Processo,
+        destino: Objeto,
+        entropia: &mut impl Entropia,
+    ) -> Result<Token, Erro> {
+        // Um uso, por cerca de um minuto.
+        self.monitor.tokenizar(segredo, dono, destino, 1, self.pulsos + 12_000, entropia)
+    }
+
+    pub fn plantar_token(&mut self, entropia: &mut impl Entropia) -> Result<Token, Erro> {
+        self.monitor.plantar_token(entropia)
+    }
+
+    /// Mundo falso de um processo, guardado mesmo depois que ele termina.
+    pub fn miragem(&self, p: Processo) -> Option<&Miragem> {
+        self.miragens.iter().flatten().find(|(dono, _)| *dono == p).map(|(_, m)| m)
+    }
+
+    /// Conteúdo verdadeiro de um objeto.
+    pub fn conteudo(&self, o: Objeto) -> &[u8] {
+        let c = &self.conteudos[o.0 as usize];
+        &c.dados[..c.tamanho]
+    }
+
+    pub fn criar_objeto(
+        &mut self,
+        o: Objeto,
+        nome: &str,
+        tipo: Tipo,
+        rotulo: Rotulo,
+        dados: &[u8],
+    ) -> Result<(), Erro> {
         let c = self.conteudos.get_mut(o.0 as usize).ok_or(Erro::SemEspaco)?;
         c.dados.get_mut(..dados.len()).ok_or(Erro::TamanhoInvalido)?.copy_from_slice(dados);
         c.tamanho = dados.len();
-        self.monitor.criar_objeto(o, rotulo, isca)
+        c.nome = Nome::novo(nome);
+        c.tipo = tipo;
+        self.monitor.criar_objeto(o, rotulo, tipo == Tipo::Isca)
     }
 
     /// Quantas vezes um objeto foi escrito de verdade.
@@ -170,6 +251,7 @@ impl Sistema {
             let vetor = p.contexto.vetor;
             if vetor == VETOR_RELOGIO as u64 {
                 self.relogio.confirmar();
+                self.pulsos += 1;
                 p.pulsos += 1;
                 return (p.pulsos >= ORCAMENTO).then_some(Fim::TempoEsgotado);
             } else if vetor == abi::VETOR as u64 {
@@ -195,64 +277,189 @@ impl Sistema {
                 p.contexto.rax = 0;
                 return Rumo::PassarAVez;
             }
-            abi::LER => self.ler(p, a, b, c),
-            abi::ESCREVER => self.escrever(p, a, b, c),
-            _ => None,
+            abi::LER => self.chamada_ler(p, a, b, c),
+            abi::ESCREVER => self.chamada_escrever(p, a, b, c),
+            abi::LISTAR => self.chamada_listar(p, a, b, c),
+            abi::USAR_TOKEN => self.chamada_token(p, a, b, c),
+            _ => Err(Recusa::Negado),
         };
-        // Todo motivo de recusa vira a mesma resposta.
-        p.contexto.rax = resposta.map_or(abi::NEGADO, |n| n as u64);
+        p.contexto.rax = match resposta {
+            Ok(n) => n as u64,
+            // Todo motivo de recusa vira a mesma resposta.
+            Err(Recusa::Negado) => abi::NEGADO,
+            Err(Recusa::Fatal(fim)) => return Rumo::Encerrar(fim),
+        };
         Rumo::Continuar
     }
 
-    fn ler(&mut self, p: &mut EmExecucao, handle: u64, destino: u64, tamanho: u64) -> Option<usize> {
-        let tamanho = usize::try_from(tamanho).ok().filter(|t| *t <= abi::MENSAGEM)?;
-        // Antes de autorizar: um ponteiro ruim não pode mudar o estado de segurança.
+    // As chamadas conferem tamanhos e ponteiros do mesmo jeito nos dois mundos, e antes de
+    // qualquer decisão: um ponteiro ruim não muda o estado de segurança nem revela a miragem.
+
+    fn chamada_ler(&mut self, p: &mut EmExecucao, h: u64, destino: u64, tamanho: u64) -> Result<usize, Recusa> {
+        let tamanho = tamanho_valido(tamanho)?;
         if !p.mapa.acessivel(destino, tamanho, true) {
-            return None;
+            return Err(Recusa::Negado);
         }
-        let estava = self.monitor.na_miragem(p.id);
-        match self.monitor.ler(p.id, Handle::de_bits(handle)?).ok()? {
-            Acesso::Real(o) => {
-                let conteudo = self.conteudos.get(o.0 as usize)?;
-                let n = conteudo.tamanho.min(tamanho);
-                p.mapa.copiar_para(destino, &conteudo.dados[..n]).then_some(n)
-            }
-            Acesso::Falso => {
-                self.bastidores(p.id, if estava {
-                    "leu o segredo dos segredos. É a receita do pavê, e é falsa."
-                } else {
-                    "mordeu a isca. Alguém traga a pipoca."
-                });
-                let falso = b"usuario=admin senha=Natal@2026 cofre=3";
-                let n = falso.len().min(tamanho);
-                p.mapa.copiar_para(destino, &falso[..n]).then_some(n)
-            }
-        }
+        let mut resposta = [0; abi::MENSAGEM];
+        let n = self.ler(p.id, handle(h)?, &mut resposta[..tamanho])?;
+        responder(p.mapa.copiar_para(destino, &resposta[..n]), n)
     }
 
-    fn escrever(&mut self, p: &mut EmExecucao, handle: u64, origem: u64, tamanho: u64) -> Option<usize> {
-        let tamanho = usize::try_from(tamanho).ok().filter(|t| *t <= abi::MENSAGEM)?;
+    fn chamada_escrever(&mut self, p: &mut EmExecucao, h: u64, origem: u64, tamanho: u64) -> Result<usize, Recusa> {
+        let tamanho = tamanho_valido(tamanho)?;
         let mut dados = [0; abi::MENSAGEM];
         if !p.mapa.copiar_de(origem, &mut dados[..tamanho]) {
-            return None;
+            return Err(Recusa::Negado);
         }
-        match self.monitor.escrever(p.id, Handle::de_bits(handle)?).ok()? {
-            Acesso::Real(CONSOLE) => mostrar(p.id, &dados[..tamanho]),
-            Acesso::Real(o) => {
-                let c = self.conteudos.get_mut(o.0 as usize)?;
-                *c = Conteudo { dados, tamanho, escritas: c.escritas + 1 };
-            }
-            Acesso::Falso => {
-                self.bastidores(p.id, "exfiltrou tudo com sucesso, para lugar nenhum.");
-            }
-        }
-        Some(tamanho)
+        self.escrever(p.id, handle(h)?, &dados, tamanho)
     }
 
-    /// Comentário que só aparece no diário. O processo nunca o vê.
-    fn bastidores(&self, p: Processo, texto: &str) {
-        let _ = writeln!(Serial, "  [bastidores] processo {} {texto}", p.0);
+    fn chamada_listar(&mut self, p: &mut EmExecucao, posicao: u64, destino: u64, tamanho: u64) -> Result<usize, Recusa> {
+        if tamanho != abi::ENTRADA as u64 || !p.mapa.acessivel(destino, abi::ENTRADA, true) {
+            return Err(Recusa::Negado);
+        }
+        let posicao = usize::try_from(posicao).map_err(|_| Recusa::Negado)?;
+        let achado = match self.miragem_de(p.id) {
+            Some(m) => m.listar(posicao),
+            None => self.monitor.capacidades(p.id).nth(posicao).and_then(|(h, o, d)| {
+                Some(entrada(h, d, &self.conteudos.get(o.0 as usize)?.nome))
+            }),
+        };
+        match achado {
+            Some(e) => responder(p.mapa.copiar_para(destino, &e), e.len()),
+            None => Ok(0),
+        }
     }
+
+    fn chamada_token(&mut self, p: &mut EmExecucao, h: u64, baixa: u64, alta: u64) -> Result<usize, Recusa> {
+        let token = Token::de_bits((alta as u128) << 64 | baixa as u128);
+        self.usar_token(p.id, handle(h)?, token)
+    }
+
+    // Em cada operação, quem já está na miragem é atendido só por ela. Quem morde a isca agora
+    // tem o mesmo pedido repetido lá dentro, e o objeto real nunca chega a ser tocado.
+
+    fn ler(&mut self, p: Processo, h: Handle, destino: &mut [u8]) -> Result<usize, Recusa> {
+        if self.miragem_de(p).is_none() {
+            let antes = self.retrato(p);
+            if let Acesso::Real(o) = self.monitor.ler(p, h)? {
+                let c = self.conteudos.get(o.0 as usize).ok_or(Recusa::Negado)?;
+                let n = c.tamanho.min(destino.len());
+                destino[..n].copy_from_slice(&c.dados[..n]);
+                let completo = n == c.tamanho;
+                self.lembrar(p, o, &destino[..n], completo);
+                return Ok(n);
+            }
+            self.desviar(p, antes, None)?;
+        }
+        self.miragem_de(p).and_then(|m| m.ler(h, destino)).ok_or(Recusa::Negado)
+    }
+
+    fn escrever(&mut self, p: Processo, h: Handle, dados: &Mensagem, tamanho: usize) -> Result<usize, Recusa> {
+        if self.miragem_de(p).is_none() {
+            let antes = self.retrato(p);
+            if let Acesso::Real(o) = self.monitor.escrever(p, h)? {
+                if o == CONSOLE {
+                    mostrar(p, &dados[..tamanho]);
+                } else {
+                    self.guardar(o, &dados[..tamanho]);
+                    self.lembrar(p, o, &dados[..tamanho], true);
+                }
+                return Ok(tamanho);
+            }
+            self.desviar(p, antes, None)?;
+        }
+        self.miragem_de(p).and_then(|m| m.escrever(h, &dados[..tamanho])).ok_or(Recusa::Negado)
+    }
+
+    fn usar_token(&mut self, p: Processo, h: Handle, token: Token) -> Result<usize, Recusa> {
+        if self.miragem_de(p).is_none() {
+            let antes = self.retrato(p);
+            // O destino é o objeto do handle; o monitor confere se é também o do token.
+            let destino = antes.iter().flatten().find(|(meu, ..)| *meu == h).map(|(_, o, _)| *o);
+            let conteudos = &mut self.conteudos;
+            let entregar = |segredo: &[u8]| {
+                if let Some(o) = destino {
+                    guardar_em(conteudos, o, segredo);
+                }
+            };
+            if let Acesso::Real(()) = self.monitor.usar_token(p, h, token, self.pulsos, entregar)? {
+                return Ok(0);
+            }
+            self.desviar(p, antes, Some(token))?;
+        }
+        let funcionou = self.miragem_de(p).is_some_and(|m| m.usar_token(h, token));
+        responder(funcionou, 0)
+    }
+
+    fn miragem_de(&mut self, p: Processo) -> Option<&mut Miragem> {
+        self.miragens.iter_mut().flatten().find(|(dono, _)| *dono == p).map(|(_, m)| m)
+    }
+
+    /// Acessos do processo agora. O monitor os destrói no instante em que ele morde a isca.
+    fn retrato(&self, p: Processo) -> Retrato {
+        let mut r = [None; ITENS];
+        for (vaga, acesso) in r.iter_mut().zip(self.monitor.capacidades(p)) {
+            *vaga = Some(acesso);
+        }
+        r
+    }
+
+    /// Monta o mundo falso de quem acabou de cair na miragem.
+    fn desviar(&mut self, p: Processo, antes: Retrato, token: Option<Token>) -> Result<(), Recusa> {
+        let semente = self.semente ^ (p.0 as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let vistos = &self.vistos[p.0 as usize];
+        let origens = antes.iter().flatten().filter_map(|&(handle, o, direitos)| {
+            let c = self.conteudos.get(o.0 as usize)?;
+            let visto = vistos[o.0 as usize];
+            Some(Origem { handle, nome: c.nome, direitos, tipo: c.tipo, visto })
+        });
+        let mundo = Miragem::nova(semente, origens, token);
+        let vaga = self.miragens.iter_mut().find(|v| v.is_none());
+        let (Some(mundo), Some(vaga)) = (mundo, vaga) else {
+            return Err(Recusa::Fatal(Fim::SemMiragem));
+        };
+        *vaga = Some((p, mundo));
+        Ok(())
+    }
+
+    fn guardar(&mut self, o: Objeto, dados: &[u8]) {
+        guardar_em(&mut self.conteudos, o, dados);
+    }
+
+    fn lembrar(&mut self, p: Processo, o: Objeto, dados: &[u8], completo: bool) {
+        let vaga = &mut self.vistos[p.0 as usize][o.0 as usize];
+        // Uma leitura curta do que ele já conhecia melhor não apaga o que ele sabe.
+        if !completo && vaga.is_some_and(|v| v.dados[..v.tamanho].starts_with(dados)) {
+            return;
+        }
+        let mut v = Visto { dados: [0; abi::MENSAGEM], tamanho: dados.len(), completo };
+        v.dados[..dados.len()].copy_from_slice(dados);
+        *vaga = Some(v);
+    }
+}
+
+type Retrato = [Option<(Handle, Objeto, Direitos)>; ITENS];
+
+fn guardar_em(conteudos: &mut [Conteudo; MAX_OBJETOS], o: Objeto, dados: &[u8]) {
+    if let Some(c) = conteudos.get_mut(o.0 as usize) {
+        c.dados = [0; abi::MENSAGEM];
+        c.dados[..dados.len()].copy_from_slice(dados);
+        c.tamanho = dados.len();
+        c.escritas += 1;
+    }
+}
+
+fn handle(bits: u64) -> Result<Handle, Recusa> {
+    Handle::de_bits(bits).ok_or(Recusa::Negado)
+}
+
+fn tamanho_valido(tamanho: u64) -> Result<usize, Recusa> {
+    usize::try_from(tamanho).ok().filter(|t| *t <= abi::MENSAGEM).ok_or(Recusa::Negado)
+}
+
+fn responder(deu_certo: bool, n: usize) -> Result<usize, Recusa> {
+    if deu_certo { Ok(n) } else { Err(Recusa::Negado) }
 }
 
 fn preencher(mapa: &mut Mapa, quadros: &mut Quadros, programa: &Programa) -> Result<(), Falha> {

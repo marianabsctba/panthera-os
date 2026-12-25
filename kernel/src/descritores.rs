@@ -95,7 +95,7 @@ impl<const N: usize> Pilha<N> {
     }
 }
 
-static PILHA: Pilha<{ 40 * PAGINA }> = Pilha::nova();
+static PILHA: Pilha<{ 100 * PAGINA }> = Pilha::nova();
 /// Usada nas falhas graves, inclusive quando a pilha principal estoura.
 static PILHA_DE_EMERGENCIA: Pilha<{ 9 * PAGINA }> = Pilha::nova();
 

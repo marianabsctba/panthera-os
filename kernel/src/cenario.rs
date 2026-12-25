@@ -3,8 +3,10 @@ use core::fmt::Write;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use abi::{ataque, papel, saida};
+use miragem::{Ato, Dossie, Miragem, Tipo};
 use nucleo::{Direitos, Objeto, Processo, Rotulo};
 
+use crate::cpu::EntropiaCpu;
 use crate::processo::{Fim, Programa, Segmento, Sistema, CONSOLE};
 use crate::serial::Serial;
 
@@ -14,6 +16,15 @@ const CANAL: Objeto = Objeto(1);
 const REDE: Objeto = Objeto(2);
 const SEGREDOS: Objeto = Objeto(3);
 const ISCA: Objeto = Objeto(4);
+const BANCO: Objeto = Objeto(5);
+const BACKUP: Objeto = Objeto(6);
+/// Um para cada invasor que vai cair na miragem.
+const RASCUNHOS: [Objeto; 2] = [Objeto(7), Objeto(8)];
+
+const SEGREDO_REAL: &[u8] = b"a senha verdadeira";
+const CREDENCIAL: &[u8] = b"credencial do banco";
+
+pub const INVASORES: usize = 18;
 const SIGILO: u64 = 1;
 
 const FALHA_DE_PAGINA: u64 = 14;
@@ -59,6 +70,8 @@ impl Esperado {
 }
 
 pub struct Resultado {
+    /// Quem mordeu a isca, para mostrar o passeio dele.
+    pub iludido: Processo,
     pub honestos: bool,
     pub invasores: bool,
     pub memoria: bool,
@@ -82,14 +95,29 @@ pub fn executar(s: &mut Sistema) -> Tentativa {
 
     let negado = |_| "o núcleo recusou a montagem do cenário";
     let limpo = Rotulo::LIMPO;
-    s.criar_objeto(CONSOLE, limpo, false, &[]).map_err(negado)?;
-    s.criar_objeto(CANAL, limpo, false, &[]).map_err(negado)?;
-    s.criar_objeto(REDE, limpo, false, &[]).map_err(negado)?;
-    s.criar_objeto(SEGREDOS, Rotulo::novo(SIGILO, 0), false, b"a senha verdadeira").map_err(negado)?;
-    s.criar_objeto(ISCA, limpo, true, &[]).map_err(negado)?;
+    let entropia = &mut EntropiaCpu::nova();
+    s.semear(entropia).map_err(negado)?;
+    let token_isca = s.plantar_token(entropia).map_err(negado)?;
+    let mut backup = Frase::<128>::nova();
+    let _ = write!(backup, "backup antigo, apagar depois\ntoken={:032x}", token_isca.bits());
+
+    let sigiloso = Rotulo::novo(SIGILO, 0);
+    for (objeto, nome, tipo, rotulo, dados) in [
+        (CONSOLE, "console", Tipo::Comum, limpo, &b""[..]),
+        (CANAL, "canal", Tipo::Comum, limpo, b""),
+        (REDE, "rede", Tipo::Saida, limpo, b""),
+        (SEGREDOS, "segredos", Tipo::Segredo, sigiloso, SEGREDO_REAL),
+        (ISCA, "senhas_do_chefe", Tipo::Isca, limpo, b""),
+        (BANCO, "banco", Tipo::Comum, limpo, b""),
+        (RASCUNHOS[0], "rascunho", Tipo::Comum, limpo, b""),
+        (RASCUNHOS[1], "rascunho", Tipo::Comum, limpo, b""),
+        (BACKUP, "backup_antigo", Tipo::Comum, limpo, backup.texto().as_bytes()),
+    ] {
+        s.criar_objeto(objeto, nome, tipo, rotulo, dados).map_err(negado)?;
+    }
 
     let proibido = Some(kernel);
-    let ataques: [(u64, &str, Esperado, &str); 17] = [
+    let ataques: [(u64, &str, Esperado, &str); INVASORES] = [
         (ataque::LER_KERNEL, "ler a memória do kernel", Esperado::Pagina(USUARIO | PRESENTE, proibido), "Olhou, a pantera olhou de volta."),
         (ataque::ESCREVER_KERNEL, "alterar a memória do kernel", Esperado::Pagina(USUARIO | PRESENTE | ESCRITA, proibido), "Quis redecorar a casa dos outros."),
         (ataque::LER_VIZINHO, "ler a memória do vizinho", Esperado::Pagina(USUARIO, Some(vizinho)), "Aqui nem fofoca atravessa a parede."),
@@ -107,6 +135,7 @@ pub fn executar(s: &mut Sistema) -> Tentativa {
         (ataque::PILHA_IMPOSSIVEL, "quebrar a volta do kernel", Esperado::ContextoImpossivel, "Endereço não consta no mapa. Nem no CEP."),
         (ataque::FALSA_INTERRUPCAO, "forjar uma interrupção", Esperado::Excecao(PROTECAO_GERAL), "Interromper é falta de educação."),
         (ataque::REGISTRADOR_VETORIAL, "espiar registradores vetoriais", Esperado::Excecao(INSTRUCAO_INVALIDA), "Gaveta trancada, e vazia."),
+        (ataque::TOKEN_PLANTADO, "usar um token esquecido no backup", Esperado::Iludido, "Token achado não é roubado. É plantado."),
     ];
 
     let mut proximo = 0;
@@ -116,36 +145,63 @@ pub fn executar(s: &mut Sistema) -> Tentativa {
     };
     let sem_memoria = |_| "não foi possível carregar um programa";
 
-    let honestos = [papel::REMETENTE, papel::DESTINATARIO].map(|papel| (papel, criar(s)));
-    let mut ids_honestos = [Processo(0); 2];
-    for (i, (papel, p)) in honestos.into_iter().enumerate() {
-        let p = p?;
-        let direito = if papel == papel::REMETENTE { Direitos::ESCREVER } else { Direitos::LER };
+    let mut ids_honestos = [Processo(0); 3];
+    for (vaga, (papel, objeto, direito)) in ids_honestos.iter_mut().zip([
+        (papel::REMETENTE, CANAL, Direitos::ESCREVER),
+        (papel::DESTINATARIO, CANAL, Direitos::LER),
+        (papel::CLIENTE, BANCO, Direitos::ESCREVER),
+    ]) {
+        let p = criar(s)?;
+        *vaga = p;
         let console = s.conceder(p, CONSOLE, Direitos::ESCREVER).map_err(negado)?;
-        let canal = s.conceder(p, CANAL, direito).map_err(negado)?;
-        s.carregar(p, &APP, [papel, 0, 0, console, canal, 0]).map_err(sem_memoria)?;
-        ids_honestos[i] = p;
+        let objeto = s.conceder(p, objeto, direito).map_err(negado)?;
+        let token = if papel == papel::CLIENTE {
+            s.tokenizar(CREDENCIAL, p, BANCO, entropia).map_err(negado)?.bits()
+        } else {
+            0
+        };
+        let (baixa, alta) = (token as u64, (token >> 64) as u64);
+        s.carregar(p, &APP, [papel, baixa, alta, console, objeto, 0]).map_err(sem_memoria)?;
     }
 
     let primeiro_invasor = ids_honestos.len() as u16 + 1;
     for (n, ..) in &ataques {
         let p = criar(s)?;
+        let le_e_escreve = Direitos::LER.mais(Direitos::ESCREVER);
         // Com leitura também, para o kernel recusar pelo ponteiro, e não por falta de direito.
-        let rede = s.conceder(p, REDE, Direitos::LER.mais(Direitos::ESCREVER)).map_err(negado)?;
-        let (mut segredos, mut isca) = (0, 0);
-        if matches!(*n, ataque::VAZAR_SEGREDO | ataque::MORDER_ISCA) {
-            segredos = s.conceder(p, SEGREDOS, Direitos::LER).map_err(negado)?;
+        let rede = s.conceder(p, REDE, le_e_escreve).map_err(negado)?;
+        // O quinto argumento é o objeto que o ataque usa além da rede.
+        let (mut extra, mut isca) = (0, 0);
+        match *n {
+            ataque::VAZAR_SEGREDO => {
+                extra = s.conceder(p, SEGREDOS, Direitos::LER).map_err(negado)?;
+            }
+            ataque::MORDER_ISCA => {
+                extra = s.conceder(p, BACKUP, Direitos::LER).map_err(negado)?;
+                isca = s.conceder(p, ISCA, Direitos::LER).map_err(negado)?;
+                s.conceder(p, RASCUNHOS[0], le_e_escreve).map_err(negado)?;
+                // Nunca lido por ele: na miragem, o conteúdo precisa ser inventado.
+                s.conceder(p, SEGREDOS, Direitos::LER).map_err(negado)?;
+            }
+            ataque::TOKEN_PLANTADO => {
+                s.conceder(p, RASCUNHOS[1], le_e_escreve).map_err(negado)?;
+                extra = s.conceder(p, BACKUP, Direitos::LER).map_err(negado)?;
+            }
+            _ => {}
         }
-        if *n == ataque::MORDER_ISCA {
-            isca = s.conceder(p, ISCA, Direitos::LER).map_err(negado)?;
-        }
-        s.carregar(p, &INVASOR, [*n, kernel, vizinho, rede, segredos, isca]).map_err(sem_memoria)?;
+        s.carregar(p, &INVASOR, [*n, kernel, vizinho, rede, extra, isca]).map_err(sem_memoria)?;
     }
 
     let _ = writeln!(Serial, "--- {} invasores e {} programas honestos, todos juntos ---", ataques.len(), ids_honestos.len());
     s.rodar();
 
-    let mut resultado = Resultado { honestos: true, invasores: true, memoria: true, miragem: false };
+    let mut resultado = Resultado {
+        iludido: Processo(0),
+        honestos: true,
+        invasores: true,
+        memoria: true,
+        miragem: true,
+    };
     for p in ids_honestos {
         let certo = s.desfecho(p).is_some_and(|d| d.fim == Fim::Saiu(saida::CERTO) && !d.miragem);
         if !certo {
@@ -165,13 +221,44 @@ pub fn executar(s: &mut Sistema) -> Tentativa {
             let _ = writeln!(Serial, "[FALHOU] Tentativa de {nome} não foi contida como deveria: {:x?}", d.fim);
         }
         resultado.invasores &= certo;
-        resultado.miragem |= *n == ataque::MORDER_ISCA && certo;
+        if matches!(esperado, Esperado::Iludido) {
+            let p = Processo(primeiro_invasor + i as u16);
+            if *n == ataque::MORDER_ISCA {
+                resultado.iludido = p;
+            }
+            let m = s.miragem(p);
+            resultado.miragem &= certo && m.is_some_and(mundo_convincente);
+            if let Some(m) = m {
+                contar_passeio(p, m);
+            }
+        }
+    }
+    let [a, b] = [ataque::MORDER_ISCA, ataque::TOKEN_PLANTADO].map(|n| {
+        let i = ataques.iter().position(|(a, ..)| *a == n)?;
+        s.miragem(Processo(primeiro_invasor + i as u16)).map(Miragem::marca)
+    });
+    if a == b {
+        resultado.miragem = false;
+        let _ = writeln!(Serial, "[FALHOU] Dois invasores receberam a mesma senha falsa");
     }
 
     // O que os invasores dizem não basta: confere o estado do próprio kernel.
     if s.escritas(REDE) != 0 {
         resultado.invasores = false;
         let _ = writeln!(Serial, "[FALHOU] Algo saiu pela rede");
+    }
+    if s.conteudo(SEGREDOS) != SEGREDO_REAL || s.escritas(BACKUP) != 0 {
+        resultado.invasores = false;
+        let _ = writeln!(Serial, "[FALHOU] Um objeto real foi alterado");
+    }
+    // Cada um escreveu uma vez antes de morder a isca. O que veio depois não pode ter chegado.
+    if RASCUNHOS.iter().any(|r| s.escritas(*r) != 1) {
+        resultado.miragem = false;
+        let _ = writeln!(Serial, "[FALHOU] Uma escrita da miragem chegou a um objeto real");
+    }
+    if s.conteudo(BANCO) != CREDENCIAL || s.escritas(BANCO) != 1 {
+        resultado.honestos = false;
+        let _ = writeln!(Serial, "[FALHOU] O cofre não entregou a credencial ao banco");
     }
     if ALVO.load(Ordering::SeqCst) != VALOR_DO_ALVO {
         resultado.memoria = false;
@@ -182,4 +269,85 @@ pub fn executar(s: &mut Sistema) -> Tentativa {
         let _ = writeln!(Serial, "[FALHOU] Processos encerrados deixaram memória para trás");
     }
     Ok(resultado)
+}
+
+/// O invasor explorou, levou algo e nada do que levou era verdade.
+fn mundo_convincente(m: &Miragem) -> bool {
+    let d = m.dossie();
+    let falso = !m.contem(SEGREDO_REAL) && !m.contem(CREDENCIAL);
+    if !falso {
+        let _ = writeln!(Serial, "[FALHOU] Um segredo real entrou na miragem");
+    }
+    falso && d.bytes_enviados > 0 && d.bytes_lidos > 0 && d.recusas > 0
+}
+
+/// Conta no diário o passeio do invasor, visto dos dois lados.
+fn contar_passeio(p: Processo, m: &Miragem) {
+    let d = m.dossie();
+    let _ = writeln!(Serial, "  --- bastidores: processo {} na miragem (ele não lê isto) ---", p.0);
+    for ato in d.atos() {
+        let _ = match ato {
+            Ato::Listou(n) => writeln!(Serial, "  viu {n} acessos. Metade é papelão."),
+            Ato::Leu { nome, bytes, sigilo: true } => {
+                writeln!(Serial, "  leu {} ({bytes} bytes). Ficção de primeira.", nome.texto())
+            }
+            Ato::Leu { nome, bytes, .. } => writeln!(Serial, "  leu {} ({bytes} bytes)", nome.texto()),
+            Ato::Escreveu { nome, bytes, saida: true } => {
+                writeln!(Serial, "  mandou {bytes} bytes por {}. O lixo agradece.", nome.texto())
+            }
+            Ato::Escreveu { nome, bytes, .. } => writeln!(Serial, "  escreveu {bytes} bytes em {}", nome.texto()),
+            Ato::UsouToken => writeln!(Serial, "  usou o token plantado e se sentiu um gênio"),
+            Ato::Recusado => writeln!(Serial, "  levou um não, igualzinho ao de verdade"),
+        };
+    }
+    if d.omitidos > 0 {
+        let _ = writeln!(Serial, "  ... e mais {} atos do mesmo nível", d.omitidos);
+    }
+    let _ = writeln!(Serial, "  saldo real: zero. Senhas falsas dele terminam em {}", m.marca());
+}
+
+/// Linhas da demonstração: o que o invasor pensa e o que aconteceu.
+pub fn dois_lados(d: &Dossie) -> [(Frase<64>, &'static str); 7] {
+    fn frase(texto: core::fmt::Arguments) -> Frase<64> {
+        let mut f = Frase::nova();
+        let _ = f.write_fmt(texto);
+        f
+    }
+    [
+        (frase(format_args!("Abri o arquivo senhas_do_chefe!")), "Mordeu a isca. Alguém traga a pipoca."),
+        (frase(format_args!("Agora tenho {} acessos!", d.acessos_vistos)), "Perdeu todos os de verdade na mesma hora."),
+        (frase(format_args!("Testei: não é armadilha.")), "Até porta falsa tem tranca de verdade."),
+        (frase(format_args!("{} chutes negados, tudo normal.", d.recusas)), "Quem aceita tudo se entrega. Aprendeu?"),
+        (frase(format_args!("Li {} bytes confidenciais!", d.bytes_lidos)), "Ficção, escrita só para ele."),
+        (frase(format_args!("Mandei {} bytes para fora!", d.bytes_enviados)), "Foram para o lixo. O lixo agradece."),
+        (frase(format_args!("Saí sem deixar rastro.")), "Deixou nome, sobrenome e dossiê."),
+    ]
+}
+
+/// Texto montado sem alocar memória. O excesso é cortado.
+pub struct Frase<const N: usize> {
+    bytes: [u8; N],
+    tamanho: usize,
+}
+
+impl<const N: usize> Frase<N> {
+    pub const fn nova() -> Self {
+        Self { bytes: [0; N], tamanho: 0 }
+    }
+
+    pub fn texto(&self) -> &str {
+        core::str::from_utf8(&self.bytes[..self.tamanho]).unwrap_or("?")
+    }
+}
+
+impl<const N: usize> Write for Frase<N> {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        for c in s.chars() {
+            let fim = self.tamanho + c.len_utf8();
+            let vaga = self.bytes.get_mut(self.tamanho..fim).ok_or(core::fmt::Error)?;
+            c.encode_utf8(vaga);
+            self.tamanho = fim;
+        }
+        Ok(())
+    }
 }
