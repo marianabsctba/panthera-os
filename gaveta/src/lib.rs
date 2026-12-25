@@ -124,6 +124,19 @@ impl<D: Disco> Gavetas<D> {
         self.disco.confirmar()
     }
 
+    /// Volta à versão anterior, gravada por cima da mais nova. Se faltar luz no meio, a anterior
+    /// continua inteira na outra cópia.
+    pub fn restaurar(&mut self, n: usize, entropia: &mut impl Entropia) -> Result<(), Falha> {
+        let (copia, geracao) = self.mais_nova(n)?;
+        self.abrir_copia(n, 1 - copia)?;
+        let tamanho = self.tamanho()?;
+        let mut dados = [0; CAPACIDADE];
+        dados.copy_from_slice(&self.corpo[CABECALHO..]);
+        let nova = geracao.checked_add(1).ok_or(Falha::Invalido)?;
+        self.gravar_copia(n, copia, nova, &dados[..tamanho], entropia)?;
+        self.disco.confirmar()
+    }
+
     fn mais_nova(&mut self, n: usize) -> Result<(usize, u64), Falha> {
         if n >= GAVETAS {
             return Err(Falha::Invalido);

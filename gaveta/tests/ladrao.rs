@@ -136,6 +136,28 @@ fn faltar_luz_em_qualquer_momento_preserva_uma_versao_inteira() {
 }
 
 #[test]
+fn restaurar_desfaz_a_ultima_troca_mesmo_se_faltar_luz() {
+    let mut s = Sorte(9);
+    for energia in 0.. {
+        let m = Memoria::nova();
+        let mut g = abrir(&m).unwrap();
+        g.gravar(5, b"documento", &mut s).unwrap();
+        g.gravar(5, b"sequestrado", &mut s).unwrap();
+        *m.energia.borrow_mut() = energia;
+        let terminou = g.restaurar(5, &mut s).is_ok();
+        *m.energia.borrow_mut() = usize::MAX;
+        let depois = ler(&mut abrir(&m).unwrap(), 5).unwrap();
+        // Antes da primeira gravação, nada mudou. Dali em diante, só pode sobrar o documento.
+        let esperado: &[u8] = if energia == 0 { b"sequestrado" } else { b"documento" };
+        assert_eq!(depois, esperado, "energia {energia}");
+        if terminou {
+            assert!(energia > 1);
+            return;
+        }
+    }
+}
+
+#[test]
 fn faltar_luz_ao_preparar_recomeca() {
     let m = Memoria::nova();
     *m.energia.borrow_mut() = 100;
