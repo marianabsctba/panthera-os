@@ -12,7 +12,7 @@ try {
     if ($LASTEXITCODE) { throw 'A compilação dos programas falhou.' }
     cargo build -p kernel --target $alvo --release
     if ($LASTEXITCODE) { throw 'A compilação do kernel falhou.' }
-    cargo build -p abridor --release
+    cargo build -p abridor -p assinador --release
     if ($LASTEXITCODE) { throw 'A compilação do abridor falhou.' }
 } finally { Pop-Location }
 

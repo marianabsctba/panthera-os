@@ -26,6 +26,15 @@ extern "system" {
     fn GetKeyboardLayoutNameW(nome: *mut u16) -> i32;
     fn MessageBoxW(janela: *mut c_void, texto: *const u16, titulo: *const u16, tipo: u32) -> i32;
 }
+#[link(name = "gdi32")]
+extern "system" {
+    fn GetDeviceCaps(tela: *mut c_void, qual: i32) -> i32;
+}
+#[link(name = "user32")]
+extern "system" {
+    fn GetDC(janela: *mut c_void) -> *mut c_void;
+    fn ReleaseDC(janela: *mut c_void, tela: *mut c_void) -> i32;
+}
 #[link(name = "kernel32")]
 extern "system" {
     fn LocalFree(memoria: *mut c_void) -> *mut c_void;
@@ -79,6 +88,21 @@ pub fn leiaute() -> char {
         "00000409" => 'U',
         _ => 'A',
     }
+}
+
+/// Largura e altura da tela principal em pontos de verdade, sem a ampliação do Windows.
+pub fn tela() -> (u32, u32) {
+    const LARGURA_REAL: i32 = 118;
+    const ALTURA_REAL: i32 = 117;
+    // SAFETY: sem janela, `GetDC` devolve a tela inteira, que é solta logo depois. Nulo faz as
+    // outras funções devolverem zero.
+    let (l, a) = unsafe {
+        let t = GetDC(null_mut());
+        let lados = (GetDeviceCaps(t, LARGURA_REAL), GetDeviceCaps(t, ALTURA_REAL));
+        ReleaseDC(null_mut(), t);
+        lados
+    };
+    (l.max(0) as u32, a.max(0) as u32)
 }
 
 pub fn avisar(texto: &str) {

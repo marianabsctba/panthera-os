@@ -21,12 +21,20 @@ pub fn resposta(chave: &[u8; 32], leiaute: char) -> String {
     r
 }
 
-/// Entrega a chave uma única vez e recebe arquivos até a máquina fechar.
+/// O que o sistema mandou.
+pub enum Recado<'a> {
+    /// Arquivo que a pessoa deixou sair.
+    Arquivo(Tipo, &'a [u8]),
+    /// Linha com campos separados por tabulação.
+    Linha(&'a str),
+}
+
+/// Entrega a chave uma única vez e recebe recados até a máquina fechar.
 pub fn atender(
     de_la: impl Read,
     para_la: &mut impl Write,
     resposta: &str,
-    mut guardar: impl FnMut(Tipo, &[u8]) -> io::Result<()>,
+    mut receber: impl FnMut(Recado) -> io::Result<()>,
 ) -> io::Result<()> {
     let mut de_la = BufReader::new(de_la);
     let mut linha = Vec::new();
@@ -51,11 +59,17 @@ pub fn atender(
             }
             continue;
         }
-        let Some((tipo, tamanho, soma)) = cabecalho(l) else { continue };
+        let Some((tipo, tamanho, soma)) = cabecalho(l) else {
+            // Só a quebra sai: um campo vazio no fim termina em tabulação.
+            if let Ok(l) = std::str::from_utf8(&linha).map(|l| l.trim_end_matches(['\r', '\n'])) {
+                receber(Recado::Linha(l))?;
+            }
+            continue;
+        };
         let mut dados = vec![0; tamanho];
         de_la.read_exact(&mut dados)?;
         if somar(&dados) == soma && comeca_certo(tipo, &dados) {
-            guardar(tipo, &dados)?;
+            receber(Recado::Arquivo(tipo, &dados))?;
         }
     }
 }
@@ -87,11 +101,28 @@ fn somar(dados: &[u8]) -> u64 {
 mod testes {
     use super::*;
 
+    #[test]
+    fn campo_vazio_no_fim_da_linha_continua_la() {
+        let fluxo = [PERGUNTA, b"\nLAUDO\t7\t0\t?\t\r\n"].concat();
+        let mut linhas = Vec::new();
+        atender(&fluxo[..], &mut Vec::new(), "CHAVE\n", |r| {
+            if let Recado::Linha(l) = r {
+                linhas.push(l.to_string());
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(linhas, ["LAUDO\t7\t0\t?\t"]);
+        assert!(crate::visitas::entender(&linhas[0]).is_some());
+    }
+
     fn conversar(fluxo: &[u8]) -> (String, Vec<(Tipo, Vec<u8>)>) {
         let (mut para_la, mut arquivos) = (Vec::new(), Vec::new());
         // Fluxo cortado no meio é erro, mas o que já chegou inteiro vale.
-        let _ = atender(fluxo, &mut para_la, "CHAVE SECRETA\n", |t, d| {
-            arquivos.push((t, d.to_vec()));
+        let _ = atender(fluxo, &mut para_la, "CHAVE SECRETA\n", |r| {
+            if let Recado::Arquivo(t, d) = r {
+                arquivos.push((t, d.to_vec()));
+            }
             Ok(())
         });
         (String::from_utf8(para_la).unwrap(), arquivos)
