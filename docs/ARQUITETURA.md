@@ -73,7 +73,10 @@ A assinatura "Powered by Mariana BS" aparece na tela de boot.
 
 ## Limites conhecidos
 
-- O núcleo decide, mas ainda não há kernel que imponha as decisões com isolamento de memória.
+- O núcleo decide, mas o kernel ainda não impõe as decisões: não há processos nem isolamento de memória.
+- O kernel ainda usa as tabelas de páginas deixadas pelo firmware e não trata exceções do processador.
+- A aleatoriedade vem só do RDRAND. Sem ele, o cofre se recusa a criar tokens.
+- O boot não é assinado.
 - Rust não evita erro de lógica, `unsafe` incorreto no kernel, DMA nem Spectre.
 - Um processo pode sinalizar bits por tempo, por erros ou revogando uma capability que repassou. Os rótulos não fecham esses canais.
 - Apagar segredos da memória é melhor esforço, pois o núcleo não usa `unsafe`.
@@ -83,9 +86,10 @@ A assinatura "Powered by Mariana BS" aparece na tela de boot.
 ## Ordem de construção
 
 1. Núcleo de segurança (**pronto**)
-2. Boot UEFI, tela, isolamento de memória e processos
-3. Miragem completa, com demonstração de ataque
-4. Disco cifrado, cofre persistente e entrada com chave física
-5. Rede e VPN
-6. IA local
-7. Navegador
+2. Boot UEFI e tela (**pronto**)
+3. Exceções, isolamento de memória e processos
+4. Miragem completa, com demonstração de ataque
+5. Disco cifrado, cofre persistente e entrada com chave física
+6. Rede e VPN
+7. IA local
+8. Navegador

@@ -2,9 +2,11 @@
 
 **Powered by Mariana BS**
 
+![Tela de boot do Panthera OS](docs/tela-boot.png)
+
 Sistema operacional experimental, escrito do zero em Rust, em que quem invade não leva nada. Não usa código do Linux nem segue o modelo do Unix.
 
-> **Estado atual:** só o núcleo de segurança existe e está testado. O sistema ainda não dá boot. O que está planejado aparece como planejado em [docs/ARQUITETURA.md](docs/ARQUITETURA.md).
+> **Estado atual:** o sistema dá boot por UEFI no QEMU, dispensa o firmware e ataca o próprio núcleo de segurança a cada partida. Ainda não há processos nem isolamento de memória, então ele não protege nada de verdade. O que está planejado aparece como planejado em [docs/ARQUITETURA.md](docs/ARQUITETURA.md).
 
 ## A ideia
 
@@ -23,6 +25,20 @@ O crate `nucleo` toma as decisões de segurança. É `no_std`, não tem dependê
 | Rótulos | Segredo não vai para destino público; dado da rede não altera objeto confiável |
 | Cofre | Token preso a dono, destino, número de usos e prazo; o segredo vai direto ao destino |
 | Miragem | Tocar numa isca destrói capabilities e tokens do processo antes da primeira resposta falsa |
+
+### Bom humor de série
+
+A pantera faz piada na tela de boot e comenta os bastidores da miragem na porta serial. O invasor nunca lê os comentários. Quando algo falha, a mensagem é séria.
+
+## Rodar
+
+Precisa de Windows, Rust com o alvo `x86_64-unknown-uefi` e QEMU em `C:\Program Files\qemu`.
+
+```powershell
+.\rodar.ps1
+```
+
+Para rodar sem janela e salvar a tela: `.\rodar.ps1 -Foto tela.png`. O script termina com erro se o boot falhar.
 
 ## Testar
 
