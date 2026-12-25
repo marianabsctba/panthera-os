@@ -180,7 +180,7 @@ fn exportar_folha(r: &mut Resposta, gavetas: u64, saida: u64, n: usize) -> fmt::
     }
     let arquivo = ARQUIVO.tomar();
     let mut s = Saida::nova(arquivo);
-    pdf::exportar(texto, &mut s)?;
+    pdf::exportar(texto, None, &mut s)?;
     let tamanho = s.len();
     writeln!(r, "Falta o seu clique na janela que apareceu.")?;
     writeln!(r, "{DESTAQUE}{}", exportar(saida, PDF, &arquivo[..tamanho]))

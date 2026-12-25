@@ -163,3 +163,43 @@ pub unsafe fn ativar(raiz: u64) -> Result<Protecoes, &'static str> {
     }
     Ok(p)
 }
+
+/// Escreve dois bytes em uma porta de E/S.
+///
+/// # Safety
+/// A porta precisa pertencer a um dispositivo que o chamador controla.
+pub unsafe fn escrever_porta16(porta: u16, valor: u16) {
+    // SAFETY: garantido pelo chamador.
+    unsafe { asm!("out dx, ax", in("dx") porta, in("ax") valor, options(nostack, preserves_flags)) };
+}
+
+/// Lê dois bytes de uma porta de E/S.
+///
+/// # Safety
+/// A porta precisa pertencer a um dispositivo que o chamador controla.
+pub unsafe fn ler_porta16(porta: u16) -> u16 {
+    let valor;
+    // SAFETY: garantido pelo chamador.
+    unsafe { asm!("in ax, dx", in("dx") porta, out("ax") valor, options(nostack, preserves_flags)) };
+    valor
+}
+
+/// Escreve quatro bytes em uma porta de E/S.
+///
+/// # Safety
+/// A porta precisa pertencer a um dispositivo que o chamador controla.
+pub unsafe fn escrever_porta32(porta: u16, valor: u32) {
+    // SAFETY: garantido pelo chamador.
+    unsafe { asm!("out dx, eax", in("dx") porta, in("eax") valor, options(nostack, preserves_flags)) };
+}
+
+/// Lê quatro bytes de uma porta de E/S.
+///
+/// # Safety
+/// A porta precisa pertencer a um dispositivo que o chamador controla.
+pub unsafe fn ler_porta32(porta: u16) -> u32 {
+    let valor;
+    // SAFETY: garantido pelo chamador.
+    unsafe { asm!("in eax, dx", in("dx") porta, out("eax") valor, options(nostack, preserves_flags)) };
+    valor
+}

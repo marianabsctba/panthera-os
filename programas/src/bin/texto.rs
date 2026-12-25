@@ -19,15 +19,30 @@ const ITEM: i32 = 50;
 const PAPEL: u32 = 0xFFF9FC;
 const TINTA: u32 = 0x24121D;
 const MARCADO: u32 = 0xFFC4E4;
+const MEXERAM_NA_VOZ: &str = "Alguém alterou esta gravação por fora. Não vou confiar nela.";
 /// Salva depois de cerca de um segundo sem digitar.
 const PAUSA: u64 = 200;
 
 const B_TITULO: Ret = Ret(LISTA + 16, 11, 90, 34);
 const B_DESFAZER: Ret = Ret(LISTA + 114, 11, 110, 34);
+const B_VOZ: Ret = Ret(LISTA + 240, 11, 132, 34);
+const B_APAGAR: Ret = Ret(LISTA + 380, 11, 108, 34);
 
 static DOCUMENTO: Unico<Texto> = Unico::novo(Texto::novo());
 static GAVETA_LIDA: Unico<[u8; GAVETA]> = Unico::novo([0; GAVETA]);
 static ARQUIVO: Unico<[u8; EXPORTACAO_MAXIMA]> = Unico::novo([0; EXPORTACAO_MAXIMA]);
+
+/// A gravação da folha aberta.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Voz {
+    Nenhuma,
+    /// Bytes gravados.
+    Pronta(usize),
+    /// Gravando ou tocando, há tantos segundos.
+    Gravando(u32),
+    Tocando(u32),
+    Adulterada,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Estado {
@@ -54,12 +69,16 @@ struct Editor {
     copiado: usize,
     /// O último clique foi no papel.
     selecionando: bool,
+    vozes: u64,
+    voz: Voz,
+    /// Escreveu algo desde o último segundo de som.
+    digitou: bool,
 }
 
 #[no_mangle]
-extern "sysv64" fn efi_main(janela: u64, gavetas: u64, saida: u64) -> ! {
+extern "sysv64" fn efi_main(janela: u64, gavetas: u64, saida: u64, vozes: u64) -> ! {
     let mut e = Editor {
-        janela: Janela::abrir(janela, (1180, 800), (760, 480)),
+        janela: Janela::abrir(janela, (1180, 800), (900, 480)),
         gavetas,
         saida,
         doc: DOCUMENTO.tomar(),
@@ -72,6 +91,9 @@ extern "sysv64" fn efi_main(janela: u64, gavetas: u64, saida: u64) -> ! {
         recado: "",
         copiado: 0,
         selecionando: false,
+        vozes,
+        voz: Voz::Nenhuma,
+        digitou: false,
     };
     for i in 0..GAVETAS_POR_PROGRAMA {
         e.nomes[i] = match abrir_gaveta(gavetas, i, e.lida) {
@@ -84,20 +106,18 @@ extern "sysv64" fn efi_main(janela: u64, gavetas: u64, saida: u64) -> ! {
     loop {
         e.pintar();
         let prazo = (e.estado == Estado::Mudou).then_some(PAUSA);
-        match e.janela.esperar(prazo) {
-            Evento::Nada => e.salvar(),
-            Evento::Fechar => {
-                e.salvar();
-                // Se não deu para salvar, avisa em vez de sumir com o texto.
-                if e.estado != Estado::Falhou || e.doc.texto().is_empty() {
-                    sair(saida::CERTO);
-                }
+        let mut evento = e.janela.esperar(prazo);
+        // Quem digita rápido não espera o desenho: junta as teclas que já chegaram.
+        for vez in 0.. {
+            let tecla = matches!(evento, Evento::Tecla { .. });
+            e.evento(evento);
+            if !tecla || vez == 16 {
+                break;
             }
-            Evento::Clique { x, y, .. } => e.clique(x, y),
-            Evento::Arrasto(x, y) => e.arrastar(x, y),
-            Evento::Roda(n) => e.rolar(n * COMUM.altura),
-            Evento::Tecla { codigo, ctrl, shift } => e.tecla(codigo, ctrl, shift),
-            _ => {}
+            evento = match e.janela.esperar(Some(0)) {
+                Evento::Nada => break,
+                outro => outro,
+            };
         }
     }
 }
@@ -155,6 +175,84 @@ impl Editor {
             }
         }
         self.lida.fill(0);
+        self.ver_voz();
+    }
+
+    fn pedir_som(&self, acao: u64) -> u64 {
+        chamar(SOM, self.vozes, acao << 32 | self.atual as u64, 0)
+    }
+
+    fn ver_voz(&mut self) {
+        self.voz = match self.pedir_som(som::TAMANHO) {
+            0 | NEGADO => Voz::Nenhuma,
+            ADULTERADA => Voz::Adulterada,
+            bytes => Voz::Pronta(bytes as usize),
+        };
+    }
+
+    /// Para a gravação ou a reprodução da folha aberta. O aviso de que parou vem depois.
+    fn calar(&mut self) {
+        if matches!(self.voz, Voz::Gravando(_) | Voz::Tocando(_)) {
+            let motivo = self.pedir_som(som::PARAR);
+            self.ver_voz();
+            self.contar_motivo(motivo as u32);
+        }
+    }
+
+    fn contar_motivo(&mut self, motivo: u32) {
+        self.recado = match motivo {
+            motivo::CHEIO => "Três minutos é o máximo por folha. O que você disse está guardado.",
+            motivo::PLACA => "O microfone ou o alto-falante não respondeu.",
+            motivo::SILENCIO => "Só veio silêncio. Veja se o Windows deixa aplicativos usarem o microfone.",
+            motivo::DISCO => "O disco falhou, e parte da gravação pode ter se perdido.",
+            motivo::ADULTERADA => MEXERAM_NA_VOZ,
+            _ => return,
+        };
+    }
+
+    fn som(&mut self, estado: u32, segundos: u32, motivo: u32) {
+        // Com som, chega um aviso por segundo, e a pausa que faz salvar nunca se completa.
+        if !core::mem::take(&mut self.digitou) && self.estado == Estado::Mudou {
+            self.salvar();
+        }
+        match (estado, self.voz) {
+            (som::GRAVANDO, Voz::Gravando(_)) => self.voz = Voz::Gravando(segundos),
+            (som::TOCANDO, Voz::Tocando(_)) => self.voz = Voz::Tocando(segundos),
+            (som::PARADO, _) => {
+                self.ver_voz();
+                self.contar_motivo(motivo);
+            }
+            // Aviso atrasado de uma gravação que já parou.
+            _ => {}
+        }
+    }
+
+    /// Botão da voz: grava, toca ou para, conforme o momento.
+    fn clique_na_voz(&mut self) {
+        self.recado = "";
+        match self.voz {
+            Voz::Nenhuma => match self.pedir_som(som::GRAVAR) {
+                1 => self.voz = Voz::Gravando(0),
+                0 => self.recado = "Microfone continua desligado. Seu segredo com a pantera está a salvo.",
+                _ => self.recado = "Não consegui ligar o microfone. Sem placa de som ou sem disco, não dá.",
+            },
+            Voz::Pronta(_) => match self.pedir_som(som::OUVIR) {
+                0 => self.voz = Voz::Tocando(0),
+                ADULTERADA => self.recado = MEXERAM_NA_VOZ,
+                _ => self.recado = "O alto-falante não respondeu.",
+            },
+            Voz::Gravando(_) | Voz::Tocando(_) => self.calar(),
+            Voz::Adulterada => self.recado = MEXERAM_NA_VOZ,
+        }
+    }
+
+    fn apagar_voz(&mut self) {
+        self.recado = match self.pedir_som(som::APAGAR) {
+            1 => "Voz apagada. A chave dela não existe mais.",
+            0 => "A voz continua guardada.",
+            _ => "Não consegui apagar a voz.",
+        };
+        self.ver_voz();
     }
 
     fn salvar(&mut self) {
@@ -167,6 +265,7 @@ impl Editor {
 
     fn mudou(&mut self, coube: bool) {
         self.estado = Estado::Mudou;
+        self.digitou = true;
         self.recado = if coube { "" } else { "Folha cheia. Nem Machado escrevia tudo numa só." };
     }
 
@@ -220,6 +319,25 @@ impl Editor {
         let alvo = if passo < 0 { y + passo } else { y + fonte(l.titulo).altura + passo };
         let p = if alvo < 0 { 0 } else { self.posicao(x, alvo) };
         self.doc.ir(p, shift);
+    }
+
+    fn evento(&mut self, evento: Evento) {
+        match evento {
+            Evento::Nada => self.salvar(),
+            Evento::Fechar => {
+                self.salvar();
+                // Se não deu para salvar, avisa em vez de sumir com o texto.
+                if self.estado != Estado::Falhou || self.doc.texto().is_empty() {
+                    sair(saida::CERTO);
+                }
+            }
+            Evento::Clique { x, y, .. } => self.clique(x, y),
+            Evento::Arrasto(x, y) => self.arrastar(x, y),
+            Evento::Roda(n) => self.rolar(n * COMUM.altura),
+            Evento::Tecla { codigo, ctrl, shift } => self.tecla(codigo, ctrl, shift),
+            Evento::Som { estado, segundos, motivo } => self.som(estado, segundos, motivo),
+            _ => {}
+        }
     }
 
     fn tecla(&mut self, codigo: u32, ctrl: bool, shift: bool) {
@@ -325,6 +443,7 @@ impl Editor {
         } else if x < LISTA && y >= TOPO + 4 {
             let n = ((y - TOPO - 4) / ITEM) as usize;
             if n < GAVETAS_POR_PROGRAMA && n != self.atual {
+                self.calar();
                 self.salvar();
                 if self.estado == Estado::Falhou {
                     self.recado = "Não consegui salvar esta folha, então fico nela.";
@@ -335,6 +454,10 @@ impl Editor {
             }
         } else if self.b_pdf().contem(x, y) {
             self.exportar();
+        } else if B_VOZ.contem(x, y) {
+            self.clique_na_voz();
+        } else if B_APAGAR.contem(x, y) && matches!(self.voz, Voz::Pronta(_) | Voz::Adulterada) {
+            self.apagar_voz();
         } else if self.estado != Estado::Adulterado {
             if B_TITULO.contem(x, y) {
                 self.doc.alternar_titulo();
@@ -350,10 +473,29 @@ impl Editor {
             self.recado = "Folha em branco não precisa de PDF.";
             return;
         }
-        let mut s = Saida::nova(self.arquivo);
-        let feito = pdf::exportar(self.doc.texto(), &mut s).is_ok();
-        let tamanho = s.len();
-        self.recado = if feito { exportar(self.saida, PDF, &self.arquivo[..tamanho]) } else { "Não coube em um PDF." };
+        self.calar();
+        let som = match self.voz {
+            Voz::Pronta(bytes) => Some(bytes),
+            Voz::Adulterada => {
+                self.recado = "A gravação desta folha foi alterada por fora. Apague-a para exportar o texto.";
+                return;
+            }
+            _ => None,
+        };
+        let (antes, resto) = self.arquivo.split_at_mut(PEDIDO_DE_VOZ);
+        let mut s = Saida::nova(resto);
+        let feito = pdf::exportar(self.doc.texto(), som, &mut s);
+        let tamanho = PEDIDO_DE_VOZ + s.len();
+        self.recado = match feito.map(|f| f.vaga) {
+            Ok(None) => exportar(self.saida, PDF, &self.arquivo[PEDIDO_DE_VOZ..tamanho]),
+            Ok(Some(vaga)) => {
+                antes[..8].copy_from_slice(&self.vozes.to_le_bytes());
+                antes[8..12].copy_from_slice(&(self.atual as u32).to_le_bytes());
+                antes[12..].copy_from_slice(&(vaga as u32).to_le_bytes());
+                exportar(self.saida, PDF_COM_VOZ, &self.arquivo[..tamanho])
+            }
+            Err(_) => "Não coube em um PDF.",
+        };
         self.arquivo[..tamanho].fill(0);
     }
 
@@ -366,9 +508,17 @@ impl Editor {
             Estado::Falhou => ("NÃO SALVOU. Exporte antes de fechar: fechar de novo descarta.", ALERTA),
             Estado::Adulterado => ("Alguém alterou esta folha por fora. O conteúdo não é confiável.", ALERTA),
         };
+        let relogio = |nome: &str, s: usize| Frase::<32>::de(format_args!("{nome} {}:{:02}", s / 60, s % 60));
+        let rotulo = match self.voz {
+            Voz::Nenhuma | Voz::Adulterada => Frase::de(format_args!("Gravar voz")),
+            Voz::Pronta(bytes) => relogio("Ouvir", voz::segundos(bytes)),
+            Voz::Gravando(s) | Voz::Tocando(s) => relogio("Parar", s as usize),
+        };
+        let (ativa, tem_voz) = (matches!(self.voz, Voz::Gravando(_) | Voz::Tocando(_)), matches!(self.voz, Voz::Pronta(_) | Voz::Adulterada));
         let texto = self.doc.texto();
+        let quantas = texto.split_whitespace().filter(|p| *p != "#").count();
         let palavras = Frase::<64>::de(format_args!(
-            "{} palavras  •  0 metadados", texto.split_whitespace().filter(|p| *p != "#").count()
+            "{quantas} palavra{}  •  0 metadados", if quantas == 1 { "" } else { "s" }
         ));
         let total = self.linhas().last().map_or(0, |(y, l)| y + fonte(l.titulo).altura) + 2 * RECUO;
         let (l, a) = self.janela.tamanho();
@@ -393,6 +543,10 @@ impl Editor {
             q.ret(Ret(LISTA, 0, 1, a), BORDA);
             q.botao(B_TITULO, "Título", do_cursor.titulo);
             q.botao(B_DESFAZER, "Desfazer", false);
+            q.botao(B_VOZ, rotulo.texto(), ativa);
+            if tem_voz {
+                q.botao(B_APAGAR, "Apagar voz", false);
+            }
             q.botao(b_pdf, "Exportar PDF", true);
 
             q.recortar(Ret(LISTA + 1, TOPO, l - LISTA - 1, a - TOPO - RODAPE));

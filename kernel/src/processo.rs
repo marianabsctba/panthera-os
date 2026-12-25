@@ -115,8 +115,8 @@ impl Papel {
 pub enum Espera {
     Nada,
     Evento { destino: u64, prazo: u64 },
-    /// Resposta da pessoa a um pedido de exportação.
-    Exportacao { tipo: u64, origem: u64, tamanho: usize },
+    /// Resposta da pessoa a um pedido de exportação, do microfone ou para apagar a voz.
+    Pedido { tipo: u64, origem: u64, tamanho: usize },
     /// O kernel ainda está trazendo o que ele vai examinar.
     Carga,
 }
@@ -161,6 +161,9 @@ impl Fila {
             let junta = match novo[0] {
                 PONTEIRO | MOVEU => ultimo[3] == novo[3],
                 TAMANHO => true,
+                // Só o estado mais novo importa. O aviso de que parou não se junta a nada.
+                SOM => ultimo[1] == novo[1],
+                MICROFONE => ultimo[3] == novo[3],
                 _ => false,
             };
             if junta && ultimo[0] == novo[0] {

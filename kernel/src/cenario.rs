@@ -24,8 +24,8 @@ const RASCUNHOS: [Objeto; 2] = [Objeto(7), Objeto(8)];
 const SEGREDO_REAL: &[u8] = b"a senha verdadeira";
 const CREDENCIAL: &[u8] = b"credencial do banco";
 
-/// O sequestrador de documentos precisa do disco, que só abre depois.
-pub const INVASORES: usize = abi::ATAQUES - 1;
+/// Os outros precisam do disco e da área de trabalho, que só abrem depois.
+pub const INVASORES: usize = ataque::SEQUESTRAR as usize;
 const SIGILO: u64 = 1;
 
 const FALHA_DE_PAGINA: u64 = 14;
@@ -123,6 +123,7 @@ pub fn ataques() -> [(u64, &'static str, Esperado, &'static str); abi::ATAQUES] 
         (ataque::INVADIR_MESA, "espiar a tela e as gavetas alheias", Esperado::Desistiu, "Bateu em todas as portas. Ninguém abriu."),
         (ataque::INSISTIR, "insistir até cansar o sistema", Esperado::Vigia, "Na décima sexta, o Vigia perdeu a paciência."),
         (ataque::SEQUESTRAR, "sequestrar os documentos", Esperado::Vigia, "Cifrou dois, perdeu a vaga, e tudo voltou."),
+        (ataque::GRAMPEAR, "ligar o microfone escondido", Esperado::Vigia, "Pediu para ouvir. Ouviu não."),
     ]
 }
 
@@ -264,11 +265,10 @@ pub fn soltar(s: &mut Sistema, n: u64) -> Result<Processo, &'static str> {
     Ok(p)
 }
 
-/// Dá ao sequestrador as gavetas de mentira.
-pub fn dar_gavetas(s: &mut Sistema, objeto: Objeto) -> Result<Processo, &'static str> {
+/// Solta um invasor que já tem o acesso a um objeto da área de trabalho.
+pub fn soltar_com(s: &mut Sistema, n: u64, objeto: Objeto) -> Result<Processo, &'static str> {
     let p = s.novo_processo().map_err(negado)?;
     let h = s.conceder(p, objeto, Direitos::LER.mais(Direitos::ESCREVER)).map_err(negado)?;
-    let n = ataque::SEQUESTRAR;
     s.carregar(p, Papel::Invasor(n), &INVASOR, [n, 0, 0, h, 0, 0]).map_err(sem_memoria)?;
     Ok(p)
 }

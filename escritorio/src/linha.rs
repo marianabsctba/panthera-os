@@ -149,7 +149,7 @@ pub fn entender(linha: &str) -> Acao<'_> {
         let n = programa::NOMES.iter().position(|n| igual(n, resto));
         n.map_or(Acao::Dizer("Sei abrir: texto, planilha, calculadora e vigia."), |n| Acao::Rodar(comando::ABRIR, n, ""))
     } else if e("soltar") {
-        if igual(resto, "invasores") { Acao::Rodar(comando::SOLTAR, 0, "") } else { Acao::Dizer("É \"soltar invasores\". Os 21, sem coleira.") }
+        if igual(resto, "invasores") { Acao::Rodar(comando::SOLTAR, 0, "") } else { Acao::Dizer("É \"soltar invasores\". Os 22, sem coleira.") }
     } else {
         let piada = PIADAS.iter().find(|(nome, _)| e(nome));
         Acao::Dizer(piada.map_or("Não conheço esse comando. Escreva \"ajuda\".", |(_, resposta)| resposta))

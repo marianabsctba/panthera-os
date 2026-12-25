@@ -115,6 +115,7 @@ name = "escritorio"
 version = "0.1.0"
 dependencies = [
  "abi",
+ "voz",
 ]
 
 [[package]]
@@ -154,6 +155,7 @@ dependencies = [
  "nucleo",
  "teclado",
  "vigia",
+ "voz",
 ]
 
 [[package]]
@@ -198,6 +200,7 @@ dependencies = [
  "abi",
  "escritorio",
  "vigia",
+ "voz",
 ]
 
 [[package]]
@@ -252,6 +255,10 @@ version = "0.1.0"
 dependencies = [
  "sha2",
 ]
+
+[[package]]
+name = "voz"
+version = "0.1.0"
 
 [[package]]
 name = "zeroize"

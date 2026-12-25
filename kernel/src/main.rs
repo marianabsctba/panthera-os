@@ -8,6 +8,7 @@ mod cpu;
 mod descritores;
 mod disco;
 mod entrada;
+mod gravacao;
 mod humor;
 mod imagem;
 mod memoria;
@@ -16,6 +17,7 @@ mod processo;
 mod provas;
 mod relogio;
 mod serial;
+mod som;
 mod tela;
 mod uefi;
 mod visita;
@@ -138,8 +140,9 @@ extern "sysv64" fn principal() -> ! {
     let disco = Ide::procurar(Unidade::Gavetas, gaveta::SETORES);
     // Sem a passagem, não haveria como devolver o laudo.
     let visitas = if passagem.is_some() { Ide::procurar(Unidade::Visitas, mesa::SETORES_DE_VISITA) } else { None };
+    let placa = som::Placa::procurar();
     let achou = |a| if a { "sim" } else { "não" };
-    let _ = writeln!(Serial, "passagem: {}, disco: {}, visitas: {}", achou(passagem.is_some()), achou(disco.is_some()), achou(visitas.is_some()));
+    let _ = writeln!(Serial, "passagem: {}, disco: {}, visitas: {}, som: {}", achou(passagem.is_some()), achou(disco.is_some()), achou(visitas.is_some()), achou(placa.is_some()));
     let gavetas = match (chave, disco) {
         (Some(chave), Some(disco)) => Gavetas::abrir(disco, &chave, &mut EntropiaCpu::nova()),
         _ => Err(Falha::Disco),
@@ -147,7 +150,7 @@ extern "sysv64" fn principal() -> ! {
     for _ in 0..SEGUNDOS_DE_RELATORIO * 100 {
         relogio::esperar_10_ms();
     }
-    let erro = sistema.abrir_mesa(video, entrada, gavetas, passagem, visitas);
+    let erro = sistema.abrir_mesa(video, entrada, gavetas, passagem, visitas, placa);
     panic!("a área de trabalho não abriu: {erro:?}")
 }
 

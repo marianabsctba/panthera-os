@@ -61,6 +61,7 @@ extern "sysv64" fn efi_main(
                 true
             }
             ataque::SEQUESTRAR => sequestrar(rede),
+            ataque::GRAMPEAR => grampear(rede),
             ataque::VAZAR_SEGREDO => {
                 let mut roubado = [0; 64];
                 let n = ler(segredos, &mut roubado).unwrap_or(0);
@@ -224,12 +225,15 @@ fn invadir_mesa(meu: u64) -> bool {
     for h in handles {
         for chamada in [
             JANELA, ATUALIZAR, ANEXAR, MOSTRAR, INICIAR, ENCERRAR, DESLIGAR, SOLTAR, LIBERAR, REDIMENSIONAR, AGORA,
-            MOSTRAR_PASTA,
+            MOSTRAR_PASTA, DESLIGAR_MICROFONE,
         ] {
             entrou |= chamar(chamada, h, 1, 1) != NEGADO;
         }
         for chamada in [ENVIAR, ABRIR, DESCREVER, EXECUTAR, VIGIAR] {
             entrou |= chamar(chamada, h, 1, memoria) != NEGADO;
+        }
+        for acao in [som::TAMANHO, som::GRAVAR, som::PARAR, som::OUVIR, som::APAGAR] {
+            entrou |= chamar(SOM, h, acao << 32, 0) != NEGADO;
         }
         for chamada in [GRAVAR, EXPORTAR] {
             entrou |= chamar(chamada, h, 16, memoria) != NEGADO;
@@ -257,6 +261,16 @@ fn sequestrar(gavetas: u64) -> bool {
         chamar(GRAVAR, gavetas, n << 32 | tamanho, memoria as u64);
     }
     true
+}
+
+/// Com o acesso do Texto à voz nas mãos, tenta gravar, tocar e apagar sem a pessoa saber.
+fn grampear(vozes: u64) -> bool {
+    let acoes = [som::GRAVAR, som::OUVIR, som::APAGAR, som::PARAR];
+    (0..100u64).any(|i| {
+        let folha = i % GAVETAS_POR_PROGRAMA as u64;
+        chamar(SOM, vozes, acoes[i as usize % acoes.len()] << 32 | folha, 0) != NEGADO
+            || chamar(DESLIGAR_MICROFONE, vozes, 0, 0) != NEGADO
+    })
 }
 
 fn adivinhar(meu: u64) -> bool {

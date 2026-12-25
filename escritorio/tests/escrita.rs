@@ -107,13 +107,35 @@ fn quebra_entre_palavras() {
     assert_eq!(linhas("ab", 5, |_, _| 9).count(), 2);
 }
 
-fn gerar(t: &str) -> (Vec<u8>, usize) {
+/// Monta o PDF e põe a gravação na vaga, como o kernel faz.
+fn gerar_com(t: &str, som: Option<&[u8]>) -> (Vec<u8>, usize) {
     let mut b = vec![0; 1 << 20];
     let mut s = Saida::nova(&mut b);
-    let paginas = pdf::exportar(t, &mut s).unwrap();
+    let feito = pdf::exportar(t, som.map(<[u8]>::len), &mut s).unwrap();
     let n = s.len();
     b.truncate(n);
-    (b, paginas)
+    if let (Some(vaga), Some(som)) = (feito.vaga, som) {
+        b.splice(vaga..vaga, som.iter().copied());
+    }
+    (b, feito.paginas)
+}
+
+fn gerar(t: &str) -> (Vec<u8>, usize) {
+    gerar_com(t, None)
+}
+
+fn conferir_indice(b: &[u8]) {
+    let achar = |de: &[u8]| b.windows(de.len()).rposition(|j| j == de).unwrap();
+    let xref: usize = std::str::from_utf8(&b[achar(b"startxref\n") + 10..]).unwrap().lines().next().unwrap().parse().unwrap();
+    let tabela = std::str::from_utf8(&b[xref..]).unwrap();
+    assert!(tabela.starts_with("xref\n0 "));
+    let total: usize = tabela[7..].lines().next().unwrap().parse().unwrap();
+    let posicoes: Vec<&str> = tabela.lines().skip(3).take_while(|l| l.ends_with("n ")).collect();
+    assert_eq!(posicoes.len() + 1, total);
+    for (i, l) in posicoes.iter().enumerate() {
+        let p: usize = l[..10].parse().unwrap();
+        assert!(b[p..].starts_with(format!("{} 0 obj", i + 1).as_bytes()), "objeto {}", i + 1);
+    }
 }
 
 #[test]
@@ -126,13 +148,30 @@ fn pdf_sem_metadados_e_com_indice_certo() {
     }
     assert!(t.contains("(T\u{ED}tulo \\(1\\)) Tj"));
     assert!(t.contains("(a\u{E7}\u{E3}o \\\\ \u{80}) Tj"));
-    let xref: usize = t.rsplit("startxref\n").next().unwrap().lines().next().unwrap().parse().unwrap();
-    assert!(t[t.char_indices().nth(xref).unwrap().0..].starts_with("xref"));
-    let tabela: Vec<&str> = t[t.char_indices().nth(xref).unwrap().0..].lines().skip(3).collect();
-    for (i, l) in tabela.iter().take_while(|l| l.ends_with("n ")).enumerate() {
-        let p: usize = l[..10].parse().unwrap();
-        assert!(b[p..].starts_with(format!("{} 0 obj", i + 1).as_bytes()), "objeto {}", i + 1);
+    conferir_indice(&b);
+}
+
+#[test]
+fn pdf_leva_a_voz_inteira_e_so_ela() {
+    // Um som que parece PDF não confunde o índice.
+    let som: Vec<u8> = b"\nendstream\nendobj\nxref\n".iter().copied().cycle().take(3 * voz::TAXA + 500).collect();
+    let (b, paginas) = gerar_com(&"linha\n".repeat(60), Some(&som));
+    assert_eq!(paginas, 2);
+    conferir_indice(&b);
+    let t: String = b.iter().map(|b| *b as char).collect();
+    let inicio = b.windows(4).position(|j| j == b"RIFF").unwrap();
+    let declarado = t.split("RIFF").next().unwrap().rsplit("/Length ").next().unwrap().split('>').next().unwrap();
+    assert_eq!(declarado.parse::<usize>().unwrap(), voz::CABECALHO + som.len());
+    assert_eq!(b[inicio..inicio + voz::CABECALHO], voz::cabecalho_wav(som.len()));
+    assert_eq!(b[inicio + voz::CABECALHO..][..som.len()], som);
+    assert!(b[inicio + voz::CABECALHO + som.len()..].starts_with(b"\nendstream"));
+    assert!(t.contains("Ouvir a voz  0:03"));
+    for proibido in ["/Info", "/ID", "/Creat", "/ModDate", "/Params", "/Contents(", "/T(", "/M(", "Panthera"] {
+        assert!(!t.contains(proibido), "{proibido}");
     }
+    // Sem voz, não sobra rastro dela.
+    let sem: String = gerar("oi").0.iter().map(|b| *b as char).collect();
+    assert!(!sem.contains("Sound") && !sem.contains("wav"));
 }
 
 #[test]
@@ -141,7 +180,7 @@ fn pdf_aguenta_o_pior_documento() {
     assert!(gerar(&"\n".repeat(CAPACIDADE)).1 < 512);
     gerar(&"(".repeat(CAPACIDADE));
     let mut pequeno = [0; 100];
-    assert!(pdf::exportar("oi", &mut Saida::nova(&mut pequeno)).is_err());
+    assert!(pdf::exportar("oi", None, &mut Saida::nova(&mut pequeno)).is_err());
 }
 
 #[test]

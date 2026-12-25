@@ -54,6 +54,7 @@ test = false
 abi = { path = "../abi" }
 escritorio = { path = "../escritorio" }
 vigia_nucleo = { package = "vigia", path = "../vigia" }
+voz = { path = "../voz" }
 
 [lints.clippy]
 undocumented_unsafe_blocks = "deny"

@@ -7,6 +7,7 @@ publish = false
 
 [dependencies]
 abi = { path = "../abi" }
+voz = { path = "../voz" }
 
 [lints.rust]
 unsafe_code = "forbid"

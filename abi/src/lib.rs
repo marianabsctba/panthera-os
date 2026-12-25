@@ -87,6 +87,8 @@ pub mod ataque {
     pub const INSISTIR: u64 = 19;
     /// Cifra documentos de mentira, como um sequestrador de dados.
     pub const SEQUESTRAR: u64 = 20;
+    /// Tem o acesso à voz das folhas e tenta usá-lo sem a pessoa saber.
+    pub const GRAMPEAR: u64 = 21;
 }
 
 // Janelas e eventos.
@@ -130,7 +132,8 @@ pub const REDIMENSIONAR: u64 = 21;
 /// Pulsos de 5 ms desde o boot. Argumento: handle. Só a área de trabalho tem relógio, para as
 /// animações: relógio preciso ajuda a espiar os vizinhos.
 pub const AGORA: u64 = 22;
-/// Responde a um pedido de exportação. Argumentos: handle, processo, 1 para deixar sair.
+/// Responde a um [`evento::PEDIDO`]. Argumentos: handle, processo, 1 para deixar. Devolve 1 se foi
+/// feito.
 pub const LIBERAR: u64 = 20;
 
 // Terminal e comandos.
@@ -158,6 +161,11 @@ pub const LAUDAR: u64 = 26;
 pub const VIGIAR: u64 = 27;
 /// Pede ao Windows para mostrar a pasta dos arquivos a examinar. Argumento: handle.
 pub const MOSTRAR_PASTA: u64 = 28;
+/// Cuida da gravação de voz de uma folha. Argumentos: handle, ação de [`som`] << 32 | folha. O
+/// programa nunca recebe o som.
+pub const SOM: u64 = 29;
+/// Desliga o microfone. Argumento: handle da tela.
+pub const DESLIGAR_MICROFONE: u64 = 30;
 /// No lugar do número do ataque em [`SOLTAR`]: todos, um depois do outro.
 pub const TODOS: u64 = u64::MAX;
 /// Solta um invasor. Argumentos: handle, número do ataque.
@@ -195,14 +203,23 @@ pub const GAVETA: usize = 32 * 512 - 12;
 /// Resposta de [`ABRIR`] quando o conteúdo foi alterado fora do sistema.
 pub const ADULTERADA: u64 = u64::MAX - 1;
 /// Quantos ataques o painel de segurança pode soltar.
-pub const ATAQUES: usize = 21;
+pub const ATAQUES: usize = 22;
 /// Linhas da história de quem caiu na miragem.
 pub const PASSEIO: usize = 7;
 /// Tipo de arquivo exportado: PDF.
 pub const PDF: u64 = 0;
 /// Tipo de arquivo exportado: CSV.
 pub const CSV: u64 = 1;
-/// Maior arquivo exportado, em bytes.
+/// Tipo de arquivo exportado: PDF com a voz de uma folha. Antes dele vêm [`PEDIDO_DE_VOZ`] bytes:
+/// handle da voz (8), folha (4) e posição do PDF onde o kernel põe o som (4).
+pub const PDF_COM_VOZ: u64 = 2;
+/// Tamanho do que vem antes de um [`PDF_COM_VOZ`].
+pub const PEDIDO_DE_VOZ: usize = 16;
+/// Tipo de pedido, só no evento: ligar o microfone.
+pub const MICROFONE: u64 = 3;
+/// Tipo de pedido, só no evento: apagar uma gravação.
+pub const APAGAR_VOZ: u64 = 4;
+/// Maior arquivo exportado, em bytes, sem contar a voz.
 pub const EXPORTACAO_MAXIMA: usize = 1 << 20;
 /// Gavetas que cada programa enxerga.
 pub const GAVETAS_POR_PROGRAMA: usize = 8;
@@ -230,7 +247,7 @@ pub mod evento {
     pub const FECHAR: u32 = 9;
     /// Um invasor terminou: ataque, 1 se foi contido.
     pub const RESULTADO: u32 = 10;
-    /// Um programa quer exportar um arquivo: processo, tipo, tamanho.
+    /// Um programa quer algo que só a pessoa pode deixar: processo, tipo, tamanho em bytes.
     pub const PEDIDO: u32 = 11;
     /// Mouse sobre a janela: x, y, 1 se o botão está apertado. Fora dela, x é `u32::MAX`.
     pub const MOVEU: u32 = 12;
@@ -240,6 +257,48 @@ pub mod evento {
     pub const ALERTA: u32 = 14;
     /// O comando terminou: código.
     pub const COMANDO: u32 = 15;
+    /// Som da folha: estado de [`som`](super::som), segundos e, se parou, o
+    /// [`motivo`](super::motivo).
+    pub const SOM: u32 = 16;
+    /// Microfone, para o aviso na tela: segundos, volume até 255 e 1 se está ligado.
+    pub const MICROFONE: u32 = 17;
+}
+
+/// O que pedir em [`SOM`], e o que contam os eventos dela.
+pub mod som {
+    /// Devolve os bytes gravados, 0 se não há gravação, ou [`ADULTERADA`](super::ADULTERADA).
+    pub const TAMANHO: u64 = 0;
+    /// Pede o microfone. O programa fica parado até a pessoa responder. Devolve 1 se ela deixou.
+    pub const GRAVAR: u64 = 1;
+    /// Para de gravar ou de tocar. Devolve o [`motivo`](super::motivo) a contar para a pessoa.
+    pub const PARAR: u64 = 2;
+    /// Toca a gravação. Devolve 0, ou [`ADULTERADA`](super::ADULTERADA).
+    pub const OUVIR: u64 = 3;
+    /// Pede para apagar a gravação. Espera e devolve como [`GRAVAR`].
+    pub const APAGAR: u64 = 4;
+
+    /// Estado no evento: parou.
+    pub const PARADO: u32 = 0;
+    /// Estado no evento: gravando.
+    pub const GRAVANDO: u32 = 1;
+    /// Estado no evento: tocando.
+    pub const TOCANDO: u32 = 2;
+}
+
+/// Por que o som parou.
+pub mod motivo {
+    /// Alguém pediu, ou a gravação acabou de tocar.
+    pub const PEDIDO: u32 = 0;
+    /// Chegou ao tamanho máximo.
+    pub const CHEIO: u32 = 1;
+    /// A placa de som não respondeu.
+    pub const PLACA: u32 = 2;
+    /// O microfone só entregou silêncio absoluto.
+    pub const SILENCIO: u32 = 3;
+    /// O disco falhou.
+    pub const DISCO: u32 = 4;
+    /// A gravação foi alterada por fora.
+    pub const ADULTERADA: u32 = 5;
 }
 
 /// Teclas sem caractere próprio. As demais usam o código Unicode.

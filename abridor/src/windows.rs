@@ -73,9 +73,15 @@ pub fn desproteger(dados: &[u8]) -> Option<Vec<u8>> {
 
 pub fn sortear() -> Option<[u8; 32]> {
     let mut b = [0; 32];
-    // SAFETY: o destino tem o tamanho informado.
-    let r = unsafe { BCryptGenRandom(null_mut(), b.as_mut_ptr(), b.len() as u32, SORTEIO_DO_SISTEMA) };
-    (r == 0).then_some(b)
+    embaralhar(&mut b).then_some(b)
+}
+
+/// Enche de números aleatórios.
+pub fn embaralhar(destino: &mut [u8]) -> bool {
+    destino.chunks_mut(1 << 20).all(|b| {
+        // SAFETY: o destino tem o tamanho informado, que cabe em 32 bits.
+        unsafe { BCryptGenRandom(null_mut(), b.as_mut_ptr(), b.len() as u32, SORTEIO_DO_SISTEMA) == 0 }
+    })
 }
 
 /// Letra do leiaute do teclado em uso, como o kernel espera.

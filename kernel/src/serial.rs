@@ -104,13 +104,31 @@ impl Passagem {
         enviar(COM2, b'\n');
     }
 
-    /// Envia um arquivo com tamanho e soma de conferência.
-    pub fn enviar(&mut self, tipo: u64, partes: impl Iterator<Item = u8> + Clone, tamanho: usize) {
-        let soma = partes.clone().fold(0xCBF2_9CE4_8422_2325u64, |s, b| {
-            (s ^ b as u64).wrapping_mul(0x100_0000_01B3)
-        });
-        let _ = fmt::write(self, format_args!("\nARQUIVO {tipo} {tamanho} {soma:016x}\n"));
-        partes.for_each(|b| enviar(COM2, b));
+    /// Começa a enviar um arquivo. Depois é preciso pôr exatamente `tamanho` bytes e terminar.
+    pub fn enviar(&mut self, tipo: u64, tamanho: usize) -> Envio<'_> {
+        let _ = fmt::write(self, format_args!("\nARQUIVO {tipo} {tamanho}\n"));
+        Envio { passagem: self, soma: 0xCBF2_9CE4_8422_2325 }
+    }
+}
+
+/// Um arquivo a caminho do Windows.
+pub struct Envio<'a> {
+    passagem: &'a mut Passagem,
+    soma: u64,
+}
+
+impl Envio<'_> {
+    pub fn por(&mut self, dados: &[u8]) {
+        for b in dados {
+            self.soma = (self.soma ^ *b as u64).wrapping_mul(0x100_0000_01B3);
+            enviar(COM2, *b);
+        }
+    }
+
+    /// Manda a soma de conferência. Com `vale` falso, manda uma errada, e o arquivo é descartado.
+    pub fn terminar(self, vale: bool) {
+        let soma = if vale { self.soma } else { !self.soma };
+        let _ = fmt::write(self.passagem, format_args!("{soma:016x}\n"));
     }
 }
 

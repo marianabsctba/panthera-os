@@ -4,7 +4,11 @@ use core::slice;
 use abi::evento;
 
 use crate::desenho::{Quadro, Ret};
-use crate::{chamar, sair};
+use crate::{chamar, sair, Unico};
+
+const PONTOS: usize = abi::LINHA * abi::MAIOR.1 as usize;
+/// Onde o desenho é montado. A área de trabalho só vê a imagem pronta.
+static RASCUNHO: Unico<[u32; PONTOS]> = Unico::novo([0; PONTOS]);
 
 /// Janela do programa.
 pub struct Janela {
@@ -12,6 +16,7 @@ pub struct Janela {
     largura: i32,
     altura: i32,
     pontos: &'static mut [u32],
+    rascunho: &'static mut [u32; PONTOS],
     mouse: (i32, i32),
     apertado: bool,
     /// Áreas que reagem ao mouse, do último desenho.
@@ -29,11 +34,10 @@ impl Janela {
         if chamar(abi::JANELA, handle, par(tamanho), par(menor)) == abi::NEGADO {
             sair(abi::saida::ERRADO);
         }
-        let quantos = abi::LINHA * abi::MAIOR.1 as usize;
         // SAFETY: o kernel acabou de mapear a imagem, uma vez só, com o tamanho da maior janela.
-        let pontos = unsafe { slice::from_raw_parts_mut(abi::SUPERFICIE as *mut u32, quantos) };
+        let pontos = unsafe { slice::from_raw_parts_mut(abi::SUPERFICIE as *mut u32, PONTOS) };
         let (largura, altura) = tamanho;
-        Self { handle, largura, altura, pontos, mouse: (-1, -1), apertado: false, botoes: ([Ret::default(); 48], 0) }
+        Self { handle, largura, altura, pontos, rascunho: RASCUNHO.tomar(), mouse: (-1, -1), apertado: false, botoes: ([Ret::default(); 48], 0) }
     }
 
     /// Largura e altura.
@@ -43,9 +47,13 @@ impl Janela {
 
     /// Desenha e mostra.
     pub fn pintar(&mut self, f: impl FnOnce(&mut Quadro)) {
-        let mut q = Quadro::novo(self.pontos, abi::LINHA as i32, self.largura, self.altura).com_mouse(self.mouse);
+        let mut q = Quadro::novo(self.rascunho, abi::LINHA as i32, self.largura, self.altura).com_mouse(self.mouse);
         f(&mut q);
         self.botoes = q.botoes();
+        let linhas = self.pontos.as_chunks_mut::<{ abi::LINHA }>().0.iter_mut().zip(self.rascunho.as_chunks::<{ abi::LINHA }>().0);
+        for (pronta, nova) in linhas.take(self.altura as usize) {
+            pronta[..self.largura as usize].copy_from_slice(&nova[..self.largura as usize]);
+        }
         chamar(abi::ATUALIZAR, self.handle, par((self.largura, self.altura)), 0);
     }
 
@@ -82,6 +90,7 @@ impl Janela {
                 evento::RESULTADO => Evento::Resultado(e[1], e[2]),
                 evento::ALERTA => Evento::Alerta,
                 evento::COMANDO => Evento::Comando(e[1]),
+                evento::SOM => Evento::Som { estado: e[1], segundos: e[2], motivo: e[3] },
                 _ => Evento::Nada,
             };
         }
@@ -107,6 +116,8 @@ pub enum Evento {
     Alerta,
     /// O comando terminou.
     Comando(u32),
+    /// A voz da folha: estado de `abi::som`, segundos e, se parou, o motivo.
+    Som { estado: u32, segundos: u32, motivo: u32 },
     /// Mudou só a aparência.
     Redesenhar,
     /// O prazo acabou sem novidade.
@@ -153,6 +164,7 @@ pub fn exportar(handle: u64, tipo: u64, dados: &[u8]) -> &'static str {
     match chamar(abi::EXPORTAR, handle, tipo << 32 | dados.len() as u64, dados.as_ptr() as u64) {
         1 => "Saiu! Está na pasta Panthera OS\\Exportados, sem metadados.",
         0 => "Você disse não. Ficou tudo aqui.",
+        _ if tipo == abi::PDF_COM_VOZ => "NÃO SAIU: a passagem para o Windows ou a gravação falhou.",
         _ => "Sem passagem para o Windows. Abra pelo ícone do Panthera OS.",
     }
 }

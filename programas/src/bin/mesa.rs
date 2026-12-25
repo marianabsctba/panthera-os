@@ -156,6 +156,8 @@ struct Mesa {
     novidade: bool,
     desligando: Option<u64>,
     hora: (u32, u32),
+    /// Segundos e volume, enquanto o microfone está ligado.
+    microfone: Option<(u32, u32)>,
     /// Áreas a refazer.
     sujas: [Ret; 6],
 }
@@ -186,6 +188,7 @@ extern "sysv64" fn efi_main(handle: u64, l: u64, a: u64, com_disco: u64) -> ! {
         novidade: false,
         desligando: None,
         hora: (0, 0),
+        microfone: None,
         sujas: [Ret::default(); 6],
     };
     if com_disco == 0 {
@@ -194,12 +197,12 @@ extern "sysv64" fn efi_main(handle: u64, l: u64, a: u64, com_disco: u64) -> ! {
     m.sujar(m.tudo());
     loop {
         m.mostrar();
-        let mut evento = esperar_bruto(m.prazo());
+        let mut prazo = m.prazo();
         // Junta o que já chegou, para desenhar uma vez só.
         for _ in 0..32 {
-            let Some(e) = evento else { break };
+            let Some(e) = esperar_bruto(prazo) else { break };
             m.evento(e);
-            evento = esperar_bruto(Some(0));
+            prazo = Some(0);
         }
         m.passar_o_tempo();
     }
@@ -279,6 +282,12 @@ impl Mesa {
     fn do_desligar(&self) -> Ret {
         let r = self.do_canto();
         Ret(r.0 + r.2 - 52, r.1 + 6, 44, 44)
+    }
+
+    /// Aviso de microfone ligado e botão de desligar. Fica onde nenhuma janela alcança.
+    fn do_microfone(&self) -> [Ret; 2] {
+        let r = Ret(24, self.a - 80, (self.da_barra().0 - 36).min(330), 56);
+        [r, Ret(r.0 + r.2 - 92, r.1 + 9, 82, 38)]
     }
 
     fn do_dialogo(&self) -> [Ret; 3] {
@@ -411,6 +420,10 @@ impl Mesa {
                 self.novidade = true;
                 self.avisar(Frase::de(format_args!("O Vigia percebeu algo estranho. Clique aqui para ver.")), true);
                 self.sujar_barra();
+            }
+            evento::MICROFONE => {
+                self.microfone = (e[3] == 1).then_some((e[1], e[2]));
+                self.sujar(self.do_microfone()[0].crescer(SOMBRA));
             }
             evento::PEDIDO => {
                 let chegou = self.agora();
@@ -655,6 +668,9 @@ impl Mesa {
             if perto(antes) || perto((x, y)) {
                 self.sujar_barra();
             }
+            if self.microfone.is_some() {
+                self.sujar(self.do_microfone()[1]);
+            }
             if self.pedido.is_some() {
                 self.sujar(self.do_dialogo()[1].juntar(self.do_dialogo()[2]));
             }
@@ -697,10 +713,20 @@ impl Mesa {
         let agora = self.agora();
         let (ax, ay, quando) = core::mem::replace(&mut self.ultimo_clique, (x, y, agora));
         let duplo = agora - quando < DUPLO && (x - ax).abs() < 6 && (y - ay).abs() < 6;
+        // Antes de tudo, até de uma pergunta aberta: desligar o microfone sempre funciona.
+        if self.microfone.is_some() && self.do_microfone()[1].contem(x, y) {
+            self.chamar(DESLIGAR_MICROFONE, 0, 0);
+            self.microfone = None;
+            self.sujar(self.do_microfone()[0].crescer(SOMBRA));
+            return;
+        }
         if let Some(p) = &self.pedido {
             let [_, nao, sim] = self.do_dialogo();
             if agora - p.chegou > SUSTO && (nao.contem(x, y) || sim.contem(x, y)) {
-                self.chamar(LIBERAR, p.processo, sim.contem(x, y) as u64);
+                let feito = self.chamar(LIBERAR, p.processo, sim.contem(x, y) as u64);
+                if p.tipo as u64 == MICROFONE && feito == 1 {
+                    self.microfone = Some((0, 0));
+                }
                 self.pedido = None;
                 self.sujar(self.tudo());
             }
@@ -815,6 +841,7 @@ impl Mesa {
         self.pintar_canto(&mut q);
         self.pintar_aviso(&mut q);
         self.pintar_pedido(&mut q);
+        self.pintar_microfone(&mut q);
         let (n, r) = self.cursor();
         q.imagem(r.0, r.1, 28, &CURSORES[n * 28 * 28 * 4..]);
     }
@@ -895,25 +922,66 @@ impl Mesa {
         q.texto(&COMUM, r.0 + 46, r.1 + 13, a.texto.texto(), TEXTO);
     }
 
+    fn pintar_microfone(&self, q: &mut Quadro) {
+        let Some((segundos, volume)) = self.microfone else { return };
+        let [r, parar] = self.do_microfone();
+        Self::vidro(q, r, 18);
+        q.contorno(r, 18, |_| ALERTA);
+        q.cantos(Ret(r.0 + 18, r.1 + 15, 12, 12), 6, 255, |_, _| ALERTA);
+        let texto = Frase::<40>::de(format_args!("Gravando {}:{:02}", segundos / 60, segundos % 60));
+        q.texto(&FORTE, r.0 + 40, r.1 + 6, texto.texto(), TEXTO);
+        let trilho = Ret(r.0 + 18, r.1 + 38, parar.0 - r.0 - 34, 6);
+        q.cantos(trilho, 3, 255, |_, _| 0x3A2131);
+        let cheio = Ret(trilho.0, trilho.1, trilho.2 * volume.min(255) as i32 / 255, trilho.3);
+        if cheio.2 > 6 {
+            q.cantos(cheio, 3, 255, |x, _| metal(x * 3));
+        }
+        q.botao(parar, "Parar", true);
+    }
+
     fn pintar_pedido(&self, q: &mut Quadro) {
         let Some(p) = &self.pedido else { return };
         q.veu(self.tudo(), 0, 150);
         let [r, nao, sim] = self.do_dialogo();
         let janela = self.achar(p.processo).and_then(|i| self.janelas[i]);
         let nome = janela.map_or("Um comando", |j| programa::NOMES[j.programa]);
-        let tipo = if p.tipo as u64 == PDF { "PDF" } else { "CSV" };
+        let segundos = voz::segundos(p.tamanho as usize);
+        let (titulo, linhas, botoes) = match p.tipo as u64 {
+            MICROFONE => (
+                Frase::<64>::de(format_args!("{nome} quer ligar o microfone")),
+                [Frase::<96>::de(format_args!("A voz vai cifrada para o disco, e nem o programa a ouve.")),
+                 Frase::de(format_args!("Um aviso fica na tela enquanto ele estiver ligado."))],
+                ["Não deixar", "Gravar"],
+            ),
+            APAGAR_VOZ => (
+                Frase::de(format_args!("{nome} quer apagar uma gravação")),
+                [if p.tamanho == ADULTERADA as u32 {
+                    Frase::de(format_args!("Ela foi alterada por fora e já não toca."))
+                 } else {
+                    Frase::de(format_args!("São {}:{:02} de voz.", segundos / 60, segundos % 60))
+                 },
+                 Frase::de(format_args!("Não tem volta: a chave dela deixa de existir."))],
+                ["Manter", "Apagar"],
+            ),
+            tipo => (
+                Frase::de(format_args!("{nome} quer mandar um {} para fora", if tipo == CSV { "CSV" } else { "PDF" })),
+                [Frase::de(format_args!(
+                    "São {} KB{}, sem nome, data nem autor escondidos.", p.tamanho.div_ceil(1024),
+                    if tipo == PDF_COM_VOZ { " com a sua voz" } else { "" }
+                 )),
+                 Frase::de(format_args!("Fora daqui ele não fica cifrado. Nada sai sem o seu clique."))],
+                ["Não deixar", "Deixar sair"],
+            ),
+        };
         q.sombra(r, SOMBRA, 200);
         q.cartao(r, 18, PAINEL);
         q.contorno(r, 18, |x| metal(x * 2));
-        let titulo = Frase::<64>::de(format_args!("{nome} quer mandar um {tipo} para fora"));
         q.texto(&GRANDE, r.0 + 28, r.1 + 22, titulo.texto(), TEXTO);
-        let detalhe = Frase::<96>::de(format_args!(
-            "São {} KB, sem nome, data nem autor escondidos no arquivo.", p.tamanho.div_ceil(1024)
-        ));
-        q.texto(&COMUM, r.0 + 28, r.1 + 80, detalhe.texto(), SUAVE);
-        q.texto(&COMUM, r.0 + 28, r.1 + 108, "Fora daqui ele não fica cifrado. Nada sai sem o seu clique.", SUAVE);
-        q.botao(nao, "Não deixar", false);
-        q.botao(sim, "Deixar sair", true);
+        for (n, linha) in linhas.iter().enumerate() {
+            q.texto(&COMUM, r.0 + 28, r.1 + 80 + n as i32 * 28, linha.texto(), SUAVE);
+        }
+        q.botao(nao, botoes[0], false);
+        q.botao(sim, botoes[1], true);
     }
 }
 

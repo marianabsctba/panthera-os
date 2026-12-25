@@ -4,6 +4,7 @@
 use core::fmt::Write;
 
 use abi::{evento, programa};
+use gaveta::som::{Som, BLOCO};
 use gaveta::{Falha, Gavetas, CAPACIDADE};
 use miragem::Tipo;
 use nucleo::{Direitos, Erro, Objeto, Processo, Rotulo};
@@ -14,10 +15,12 @@ use crate::comando::Cano;
 use crate::cpu::{desligar, EntropiaCpu};
 use crate::disco::Ide;
 use crate::entrada::Entrada;
+use crate::gravacao::Estudio;
 use crate::memoria::{Permissao, PAGINA};
 use crate::processo::{EmExecucao, Espera, Fim, Papel, Programa, Recusa, Rumo, Sistema, MAX_PROCESSOS};
 use crate::relogio;
-use crate::serial::{Passagem, Serial};
+use crate::serial::{Envio, Passagem, Serial};
+use crate::som::Placa;
 use crate::uefi::Video;
 use crate::visita::Visitas;
 pub use crate::visita::SETORES_DE_VISITA;
@@ -35,9 +38,10 @@ pub const LANCADOR: Objeto = Objeto(18);
 pub const VIGIA: Objeto = Objeto(19);
 pub const LAUDO: Objeto = Objeto(20);
 pub const PASTA: Objeto = Objeto(21);
+pub const VOZES: Objeto = Objeto(22);
 
 /// Nomes que o terminal mostra em "processos".
-const OBJETOS: [(Objeto, &str); 13] = [
+const OBJETOS: [(Objeto, &str); 14] = [
     (TELA, "tela"),
     (JANELAS, "janela"),
     (GAVETAS_DO_TEXTO, "folhas"),
@@ -51,6 +55,7 @@ const OBJETOS: [(Objeto, &str); 13] = [
     (VIGIA, "relatos do vigia"),
     (LAUDO, "laudo"),
     (PASTA, "pasta de exame"),
+    (VOZES, "voz das folhas"),
 ];
 
 /// Quantas vezes a área de trabalho pode cair antes de o sistema desistir dela.
@@ -83,6 +88,7 @@ pub struct Mesa {
     pub cano: Cano,
     pub briga: Briga,
     pub visitas: Visitas,
+    pub estudio: Estudio,
 }
 
 impl Mesa {
@@ -132,6 +138,7 @@ impl Sistema {
         gavetas: Result<Gavetas<Ide>, Falha>,
         passagem: Option<Passagem>,
         visitas: Option<Ide>,
+        placa: Option<Placa>,
     ) -> Result<(), Erro> {
         for (o, nome) in OBJETOS {
             self.criar_objeto(o, nome, Tipo::Comum, Rotulo::LIMPO, b"")?;
@@ -156,6 +163,7 @@ impl Sistema {
             cano: Cano::VAZIO,
             briga: Briga::default(),
             visitas,
+            estudio: Estudio::novo(placa),
         });
         self.iniciar_mesa()?;
         let (mut consultado, mut hora_em) = (0, 0);
@@ -165,6 +173,7 @@ impl Sistema {
             if self.pulsos != consultado {
                 consultado = self.pulsos;
                 self.colher_entrada();
+                self.mexer_no_som();
             }
             if self.pulsos >= hora_em {
                 hora_em = self.pulsos + PULSOS_POR_CONSULTA_DA_HORA;
@@ -191,9 +200,10 @@ impl Sistema {
         vaga.fila.por([evento::HORA, hora.0, hora.1, 0]);
         // Depois de uma queda, os programas continuam abertos: a nova área os reencontra.
         for i in 0..MAX_PROCESSOS {
-            if let Some(avisos) = self.processos[i].as_ref().map(|q| [aviso_de_janela(q), aviso_de_pedido(q)]) {
-                avisos.into_iter().flatten().for_each(|e| self.avisar_mesa(e));
-            }
+            let Some(q) = self.processos[i].take() else { continue };
+            aviso_de_janela(&q).into_iter().for_each(|e| self.avisar_mesa(e));
+            self.avisar_pedido(&q);
+            self.processos[i] = Some(q);
         }
         Ok(())
     }
@@ -247,6 +257,7 @@ impl Sistema {
     /// Cuida do que sobra de um processo que terminou com a área de trabalho aberta.
     pub fn despedir(&mut self, p: &mut EmExecucao, fim: Fim, incidente: Option<Incidente>) {
         let i = p.id.0 as usize;
+        self.parar_som_de(p.id);
         if let Some(incidente) = incidente {
             self.alertar(&incidente, matches!(p.papel, Papel::Invasor(_)));
         }
@@ -284,6 +295,9 @@ impl Sistema {
                 m.processo = None;
                 m.anexos = [false; MAX_PROCESSOS];
                 m.quedas += 1;
+                // Sem quem mostre o aviso, o microfone não fica ligado.
+                self.parar_som(abi::motivo::PEDIDO);
+                let Some(m) = self.mesa.as_mut() else { return };
                 let _ = writeln!(Serial, "MESA: caiu ({fim:x?}). Levantando outra.");
                 assert!(m.quedas <= QUEDAS, "a área de trabalho não para em pé");
                 self.iniciar_mesa().expect("sem recursos para outra área de trabalho");
@@ -307,10 +321,10 @@ impl Sistema {
 
     fn soltar(&mut self, n: u64) {
         self.esquecer_miragens();
-        let solto = if n == abi::ataque::SEQUESTRAR {
-            self.escrever_documentos().and_then(|()| cenario::dar_gavetas(self, GAVETAS_DE_TESTE))
-        } else {
-            cenario::soltar(self, n)
+        let solto = match n {
+            abi::ataque::SEQUESTRAR => self.escrever_documentos().and_then(|()| cenario::soltar_com(self, n, GAVETAS_DE_TESTE)),
+            abi::ataque::GRAMPEAR => cenario::soltar_com(self, n, VOZES),
+            _ => cenario::soltar(self, n),
         };
         if let Err(motivo) = solto {
             let _ = writeln!(Serial, "ataque {n} não foi solto: {motivo}");
@@ -424,7 +438,8 @@ impl Sistema {
             abi::EXPORTAR => {
                 self.autorizar(id, a, SAIDA)?;
                 let (tipo, tamanho) = (b >> 32, (b & 0xFFFF_FFFF) as usize);
-                let valido = matches!(tipo, abi::PDF | abi::CSV) && (1..=abi::EXPORTACAO_MAXIMA).contains(&tamanho);
+                let valido = matches!(tipo, abi::PDF | abi::CSV | abi::PDF_COM_VOZ)
+                    && (1..=abi::EXPORTACAO_MAXIMA).contains(&tamanho);
                 let tem_passagem = self.mesa.as_ref().is_some_and(|m| m.passagem.is_some());
                 if !valido || !tem_passagem {
                     return Err(Recusa::Negado);
@@ -433,10 +448,14 @@ impl Sistema {
                     return Err(Recusa::Ponteiro);
                 }
                 // Parado até a resposta: não há como trocar o conteúdo depois do "sim".
-                p.espera = Espera::Exportacao { tipo, origem: c, tamanho };
-                aviso_de_pedido(p).into_iter().for_each(|e| self.avisar_mesa(e));
+                if tipo == abi::PDF_COM_VOZ {
+                    self.voz_do_pedido(p, c, tamanho)?;
+                }
+                p.espera = Espera::Pedido { tipo, origem: c, tamanho };
+                self.avisar_pedido(p);
                 return Ok(Rumo::PassarAVez);
             }
+            abi::SOM => return self.chamada_do_som(p, a, b),
             abi::SOLTAR => {
                 self.autorizar(id, a, LABORATORIO)?;
                 self.comecar_briga(b)?;
@@ -546,20 +565,22 @@ impl Sistema {
             }
             abi::LIBERAR => {
                 let q = self.processos[i].as_mut().ok_or(Recusa::Negado)?;
-                let Espera::Exportacao { tipo, origem, tamanho } = q.espera else { return Err(Recusa::Negado) };
-                let passagem = self.mesa.as_mut().and_then(|m| m.passagem.as_mut());
-                if let (1, Some(passagem)) = (c, passagem) {
-                    let mapa = &q.mapa;
-                    let blocos = (0..tamanho).step_by(256).flat_map(|inicio| {
-                        let mut bloco = [0; 256];
-                        let n = (tamanho - inicio).min(256);
-                        mapa.copiar_de(origem + inicio as u64, &mut bloco[..n]);
-                        bloco.into_iter().take(n)
-                    });
-                    passagem.enviar(tipo, blocos, tamanho);
-                }
-                q.contexto.rax = (c == 1) as u64;
+                let Espera::Pedido { tipo, origem, tamanho } = q.espera else { return Err(Recusa::Negado) };
                 q.espera = Espera::Nada;
+                let dono = q.id;
+                let certo = match tipo {
+                    _ if c != 1 => false,
+                    abi::MICROFONE | abi::APAGAR_VOZ => self.atender_pedido_de_som(dono, tipo, origem as usize),
+                    _ => self.mandar_arquivo(i, tipo, origem, tamanho).is_some(),
+                };
+                if let Some(q) = self.processos[i].as_mut() {
+                    // Um "sim" que não deu certo não pode passar por um "não".
+                    q.contexto.rax = if certo || c != 1 { certo as u64 } else { abi::NEGADO };
+                }
+                Ok(certo as u64)
+            }
+            abi::DESLIGAR_MICROFONE => {
+                self.parar_som(abi::motivo::PEDIDO);
                 Ok(0)
             }
             abi::DESLIGAR => {
@@ -568,6 +589,77 @@ impl Sistema {
             }
             _ => Err(Recusa::Negado),
         }
+    }
+
+    /// Conta à área de trabalho o que um programa acabou de pedir.
+    pub fn avisar_pedido(&mut self, p: &EmExecucao) {
+        let voz = match p.espera {
+            Espera::Pedido { tipo: abi::PDF_COM_VOZ, origem, tamanho } => {
+                self.voz_do_pedido(p, origem, tamanho).map_or(0, |(_, som)| som.tamanho())
+            }
+            _ => 0,
+        };
+        if let Some([e, quem, tipo, tamanho]) = aviso_de_pedido(p) {
+            self.avisar_mesa([e, quem, tipo, tamanho + voz as u32]);
+        }
+    }
+
+    /// Confere o que vem antes de um PDF com voz: a posição do som e a gravação.
+    fn voz_do_pedido(&mut self, p: &EmExecucao, origem: u64, tamanho: usize) -> Result<(usize, Som), Recusa> {
+        let mut antes = [0; abi::PEDIDO_DE_VOZ];
+        if !p.mapa.copiar_de(origem, &mut antes) {
+            return Err(Recusa::Ponteiro);
+        }
+        let numero = |i: usize| u32::from_le_bytes([antes[i], antes[i + 1], antes[i + 2], antes[i + 3]]) as usize;
+        let handle = numero(0) as u64 | (numero(4) as u64) << 32;
+        self.autorizar(p.id, handle, VOZES)?;
+        let posicao = numero(12);
+        if tamanho < abi::PEDIDO_DE_VOZ || posicao > tamanho - abi::PEDIDO_DE_VOZ {
+            return Err(Recusa::Negado);
+        }
+        let som = self.gavetas()?.abrir_som(numero(8)).ok().flatten();
+        som.map(|s| (posicao, s)).ok_or(Recusa::Negado)
+    }
+
+    /// Manda ao Windows o arquivo que a pessoa deixou sair. `None` se não deu.
+    fn mandar_arquivo(&mut self, i: usize, tipo: u64, origem: u64, tamanho: usize) -> Option<()> {
+        let q = self.processos[i].take()?;
+        let voz = if tipo == abi::PDF_COM_VOZ { self.voz_do_pedido(&q, origem, tamanho).ok().map(Some) } else { Some(None) };
+        let q = self.processos[i].insert(q);
+        let voz = voz?;
+        let m = self.mesa.as_mut()?;
+        let mandar = |envio: &mut Envio, inicio: usize, fim: usize| {
+            for n in (inicio..fim).step_by(256) {
+                let mut bloco = [0; 256];
+                let bloco = &mut bloco[..(fim - n).min(256)];
+                q.mapa.copiar_de(origem + n as u64, bloco);
+                envio.por(bloco);
+            }
+        };
+        let passagem = m.passagem.as_mut()?;
+        let Some((posicao, som)) = voz else {
+            let mut envio = passagem.enviar(tipo, tamanho);
+            mandar(&mut envio, 0, tamanho);
+            envio.terminar(true);
+            return Some(());
+        };
+        let gavetas = m.gavetas.as_mut().ok()?;
+        let (inicio, meio) = (abi::PEDIDO_DE_VOZ, abi::PEDIDO_DE_VOZ + posicao);
+        let mut envio = passagem.enviar(abi::PDF, tamanho - inicio + som.tamanho());
+        mandar(&mut envio, inicio, meio);
+        let mut bloco = [0; BLOCO];
+        let mut inteiro = true;
+        for n in 0..som.tamanho().div_ceil(BLOCO) {
+            // Bloco adulterado vira silêncio, e o Windows descarta o arquivo pela soma.
+            inteiro &= gavetas.ler_som(&som, n, &mut bloco).is_ok();
+            envio.por(&bloco[..(som.tamanho() - n * BLOCO).min(BLOCO)]);
+        }
+        mandar(&mut envio, meio, tamanho);
+        envio.terminar(inteiro);
+        if !inteiro {
+            self.alertar_voz_mexida(som.numero());
+        }
+        inteiro.then_some(())
     }
 
     fn abrir_janela(&mut self, p: &mut EmExecucao, tamanho: (u32, u32), menor: (u32, u32)) -> Result<u64, Recusa> {
@@ -621,7 +713,7 @@ impl Sistema {
         let mut dar = |o| self.conceder(p, o, if o == GAVETAS_DO_TEXTO || o == GAVETAS_DA_PLANILHA { ler_e_escrever } else { Direitos::ESCREVER });
         let janela = dar(JANELAS)?;
         let extras = match n {
-            programa::TEXTO => [dar(GAVETAS_DO_TEXTO)?, dar(SAIDA)?, 0],
+            programa::TEXTO => [dar(GAVETAS_DO_TEXTO)?, dar(SAIDA)?, dar(VOZES)?],
             programa::PLANILHA => [dar(GAVETAS_DA_PLANILHA)?, dar(SAIDA)?, 0],
             programa::TERMINAL => [dar(TERMINAL)?, 0, 0],
             programa::VIGIA => [dar(LABORATORIO)?, dar(VIGIA)?, dar(PASTA)?],
@@ -753,7 +845,7 @@ pub fn inicio_das_gavetas(grupo: Objeto) -> usize {
 
 /// Depois das gavetas dos programas: nenhum deles alcança esta.
 pub const GAVETA_DAS_REGRAS: usize = 3 * abi::GAVETAS_POR_PROGRAMA;
-const _: () = assert!(CAPACIDADE == abi::GAVETA && GAVETA_DAS_REGRAS < gaveta::GAVETAS);
+const _: () = assert!(CAPACIDADE == abi::GAVETA && GAVETA_DAS_REGRAS < gaveta::som::GAVETA_DOS_SONS);
 
 fn documento_de_mentira(n: usize) -> Frase<96> {
     Frase::de(format_args!("Documento de mentira {n}: aqui estaria a foto do pavê da família, sem cópia nenhuma."))
@@ -766,6 +858,6 @@ fn aviso_de_janela(q: &EmExecucao) -> Option<[u32; 4]> {
 }
 
 fn aviso_de_pedido(q: &EmExecucao) -> Option<[u32; 4]> {
-    let Espera::Exportacao { tipo, tamanho, .. } = q.espera else { return None };
+    let Espera::Pedido { tipo, tamanho, .. } = q.espera else { return None };
     Some([evento::PEDIDO, q.id.0 as u32, tipo as u32, tamanho as u32])
 }

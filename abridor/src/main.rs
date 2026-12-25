@@ -2,7 +2,8 @@
 //! arquivos que a pessoa deixou sair. Também leva para dentro os arquivos que ela quer examinar.
 //!
 //! `PantheraOS.exe [--dados PASTA] [--teste CANO]`: o modo de teste roda sem janela e aceita
-//! comandos do QEMU pelo cano `\\.\pipe\CANO`.
+//! comandos do QEMU pelo cano `\\.\pipe\CANO`. Nele, o microfone e o alto-falante deste computador
+//! nunca são usados: `--som ARQUIVO.wav` guarda o que o sistema tocaria.
 #![windows_subsystem = "windows"]
 
 mod disco;
@@ -11,6 +12,7 @@ mod visitas;
 mod windows;
 
 use std::fs::{self, File, OpenOptions};
+use std::io::{Seek, SeekFrom, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -29,6 +31,7 @@ type Resultado<T> = Result<T, String>;
 struct Opcoes {
     dados: PathBuf,
     teste: Option<String>,
+    som: Option<PathBuf>,
 }
 
 fn main() {
@@ -43,13 +46,14 @@ fn main() {
 
 fn opcoes() -> Resultado<Opcoes> {
     let casa = env::var_os("USERPROFILE").ok_or("Não encontrei a sua pasta de usuário.")?;
-    let mut o = Opcoes { dados: Path::new(&casa).join("Panthera OS"), teste: None };
+    let mut o = Opcoes { dados: Path::new(&casa).join("Panthera OS"), teste: None, som: None };
     let mut args = env::args().skip(1);
     while let Some(a) = args.next() {
         let valor = args.next().ok_or("Faltou o valor de uma opção.")?;
         match a.as_str() {
             "--dados" => o.dados = valor.into(),
             "--teste" if valor.chars().all(|c| c.is_ascii_alphanumeric()) => o.teste = Some(valor),
+            "--som" => o.som = Some(valor.into()),
             _ => return Err(format!("Não conheço a opção {a}.")),
         }
     }
@@ -103,6 +107,13 @@ fn abrir(o: &Opcoes) -> Resultado<()> {
         .arg("-serial")
         .arg(format!("file:{}", texto(&o.dados.join("diario.txt"))?))
         .args(["-serial", "stdio"]);
+    let som = match (&o.teste, &o.som) {
+        // O `dsound` se recusa a abrir em computador sem som, e levaria o sistema junto.
+        (None, _) => "sdl,id=som".into(),
+        (Some(_), None) => "none,id=som".into(),
+        (Some(_), Some(arquivo)) => format!("wav,id=som,path={}", texto(arquivo)?),
+    };
+    c.args(["-audiodev", &som, "-device", "AC97,audiodev=som"]);
     match &o.teste {
         Some(cano) => c.args(["-display", "none", "-qmp", &format!("pipe:{cano}")]),
         None => c.args(["-display", "gtk,full-screen=on,zoom-to-fit=on,show-menubar=off"]),
@@ -176,6 +187,9 @@ fn chave_do_disco(chave: &Path, disco: &Path) -> Resultado<[u8; 32]> {
         if !disco.is_file() {
             return Err("A chave existe, mas o disco gavetas.img sumiu. Não vou criar outro por cima.".into());
         }
+        // Discos criados antes das gravações de voz são menores.
+        let mut f = OpenOptions::new().write(true).open(disco).map_err(erro("Não consegui abrir o disco"))?;
+        encher(&mut f).map_err(erro("Não consegui ampliar o disco"))?;
         return aberta.try_into().map_err(|_| "A chave do disco está corrompida.".into());
     }
     if disco.exists() {
@@ -183,10 +197,32 @@ fn chave_do_disco(chave: &Path, disco: &Path) -> Resultado<[u8; 32]> {
     }
     let nova = windows::sortear().ok_or("O Windows não forneceu números aleatórios.")?;
     let protegida = windows::proteger(&nova).ok_or("O Windows não conseguiu proteger a chave.")?;
-    let f = File::create_new(disco).map_err(erro("Não consegui criar o disco"))?;
-    f.set_len(gaveta::SETORES as u64 * gaveta::SETOR as u64).map_err(erro("Não há espaço para o disco"))?;
+    let mut f = File::create_new(disco).map_err(erro("Não consegui criar o disco"))?;
+    encher(&mut f).map_err(erro("Não há espaço para o disco"))?;
     fs::write(chave, protegida).map_err(erro("Não consegui guardar a chave"))?;
     Ok(nova)
+}
+
+/// Dá ao disco o tamanho certo. A área das gravações nasce cheia de ruído: se nascesse zerada, o
+/// disco contaria quanto já foi gravado. O tamanho só muda no fim, para um disco pela metade ser
+/// completado na próxima vez.
+fn encher(disco: &mut File) -> io::Result<()> {
+    let bytes = |setores: u32| setores as u64 * gaveta::SETOR as u64;
+    let (inicio, fim) = (bytes(gaveta::SETORES_DAS_GAVETAS), bytes(gaveta::SETORES));
+    if disco.metadata()?.len() >= fim {
+        return Ok(());
+    }
+    let mut ruido = vec![0; (fim - inicio) as usize];
+    if !windows::embaralhar(&mut ruido) {
+        return Err(io::Error::other("o Windows não forneceu números aleatórios"));
+    }
+    // O último setor vem por último: é ele que dá ao disco o tamanho completo.
+    let (corpo, ultimo) = ruido.split_at(ruido.len() - gaveta::SETOR);
+    disco.seek(SeekFrom::Start(inicio))?;
+    disco.write_all(corpo)?;
+    disco.sync_all()?;
+    disco.write_all(ultimo)?;
+    disco.sync_all()
 }
 
 /// Salva com o próximo nome livre, sem nunca substituir um arquivo.
@@ -200,7 +236,7 @@ fn guardar(pasta: &Path, tipo: passagem::Tipo, dados: &[u8]) -> io::Result<PathB
         let caminho = pasta.join(format!("{nome} {n}.{extensao}"));
         match File::create_new(&caminho) {
             Ok(mut f) => {
-                io::Write::write_all(&mut f, dados)?;
+                f.write_all(dados)?;
                 return Ok(caminho);
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}

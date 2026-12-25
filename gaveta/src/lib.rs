@@ -9,6 +9,8 @@ use chacha20poly1305::aead::{AeadInPlace, KeyInit};
 use chacha20poly1305::{Tag, XChaCha20Poly1305, XNonce};
 use nucleo::Entropia;
 
+pub mod som;
+
 /// Tamanho de um setor do disco.
 pub const SETOR: usize = 512;
 /// Quantas gavetas existem.
@@ -26,7 +28,10 @@ const TAG: usize = 16;
 const MARCA: &[u8; 16] = b"PANTHERA GAVETA1";
 
 /// Setores que o disco precisa ter.
-pub const SETORES: u32 = (1 + GAVETAS * 2 * SETORES_POR_COPIA) as u32;
+pub const SETORES: u32 = som::FIM;
+/// Fim da área das gavetas. As gravações vêm depois, em uma área que deve nascer cheia de ruído:
+/// zerada, ela contaria a um ladrão quanto já foi gravado.
+pub const SETORES_DAS_GAVETAS: u32 = (1 + GAVETAS * 2 * SETORES_POR_COPIA) as u32;
 
 /// Disco endereçado por setores.
 pub trait Disco {

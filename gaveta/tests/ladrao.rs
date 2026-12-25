@@ -13,7 +13,9 @@ struct Memoria {
 
 impl Memoria {
     fn nova() -> Self {
-        let setores = vec![[0; SETOR]; SETORES as usize];
+        // Como o disco real: zerado, menos a área das gravações, que nasce com ruído.
+        let mut setores = vec![[0; SETOR]; SETORES as usize];
+        setores[SETORES_DAS_GAVETAS as usize..].fill([0xA5; SETOR]);
         Self { setores: Rc::new(RefCell::new(setores)), energia: Rc::new(RefCell::new(usize::MAX)) }
     }
 }
@@ -172,4 +174,114 @@ fn sem_aleatoriedade_nao_cifra() {
     assert_eq!(Gavetas::abrir(m.clone(), &CHAVE, &mut Seca).err(), Some(Falha::SemEntropia));
     let mut g = abrir(&m).unwrap();
     assert_eq!(g.gravar(0, b"x", &mut Seca), Err(Falha::SemEntropia));
+}
+
+// Gravações de voz.
+
+use gaveta::som::*;
+
+fn voz(n: usize, semente: u8) -> Vec<u8> {
+    (0..n).map(|i| (i / 7) as u8 ^ semente).collect()
+}
+
+fn gravar_som(g: &mut Gavetas<Memoria>, n: usize, dados: &[u8], sorte: u128) {
+    let mut s = g.novo_som(n, &mut Sorte(sorte)).unwrap();
+    dados.chunks(BLOCO).for_each(|d| g.juntar_som(&mut s, d, &mut Sorte(sorte + 1)).unwrap());
+}
+
+fn ler_som(g: &mut Gavetas<Memoria>, n: usize) -> Result<Vec<u8>, Falha> {
+    let Some(s) = g.abrir_som(n)? else { return Ok(vec![]) };
+    let (mut tudo, mut b) = (vec![], [0; BLOCO]);
+    for i in 0.. {
+        let t = g.ler_som(&s, i, &mut b)?;
+        if t == 0 {
+            break;
+        }
+        tudo.extend(&b[..t]);
+    }
+    Ok(tudo)
+}
+
+#[test]
+fn voz_volta_igual_e_nao_aparece_no_disco() {
+    let m = Memoria::nova();
+    let mut g = abrir(&m).unwrap();
+    g.gravar(0, b"uma folha", &mut Sorte(1)).unwrap();
+    let (a, b) = (voz(2 * BLOCO + 100, 1), voz(MAIOR_SOM, 9));
+    gravar_som(&mut g, 0, &a, 50);
+    gravar_som(&mut g, SONS - 1, &b, 60);
+    drop(g);
+    let mut g = abrir(&m).unwrap();
+    assert_eq!(ler_som(&mut g, 0).unwrap(), a);
+    assert_eq!(ler_som(&mut g, SONS - 1).unwrap(), b);
+    assert_eq!(ler_som(&mut g, 1).unwrap(), b"");
+    assert_eq!(ler(&mut g, 0).unwrap(), b"uma folha");
+    let setores = m.setores.borrow();
+    assert!(!setores.iter().any(|s| a.windows(16).step_by(97).any(|v| s.windows(16).any(|w| w == v))));
+}
+
+#[test]
+fn voz_nao_e_regravada_nem_passa_do_limite() {
+    let m = Memoria::nova();
+    let mut g = abrir(&m).unwrap();
+    gravar_som(&mut g, 2, &voz(BLOCO, 1), 50);
+    assert_eq!(g.novo_som(2, &mut Sorte(1)).err(), Some(Falha::Invalido));
+    assert_eq!(g.novo_som(SONS, &mut Sorte(1)).err(), Some(Falha::Invalido));
+    assert_eq!(g.novo_som(3, &mut Seca).err(), Some(Falha::SemEntropia));
+    let mut s = g.novo_som(3, &mut Sorte(1)).unwrap();
+    assert_eq!(g.juntar_som(&mut s, &[], &mut Sorte(1)), Err(Falha::Invalido));
+    assert_eq!(g.juntar_som(&mut s, &[1; BLOCO + 1], &mut Sorte(1)), Err(Falha::Invalido));
+    // Depois de um bloco incompleto, repetir a posição reusaria o nonce.
+    g.juntar_som(&mut s, &[1; 10], &mut Sorte(1)).unwrap();
+    assert_eq!(g.juntar_som(&mut s, &[1; 10], &mut Sorte(1)), Err(Falha::Invalido));
+}
+
+#[test]
+fn voz_mexida_ou_trocada_de_lugar_e_percebida() {
+    let m = Memoria::nova();
+    let mut g = abrir(&m).unwrap();
+    gravar_som(&mut g, 0, &voz(3 * BLOCO, 1), 50);
+    let inicio = SETORES as usize - SONS * MAIOR_SOM / BLOCO * 32;
+    m.setores.borrow_mut()[inicio + 40][3] ^= 1;
+    assert_eq!(ler_som(&mut g, 0), Err(Falha::Adulterado));
+    m.setores.borrow_mut()[inicio + 40][3] ^= 1;
+    assert!(ler_som(&mut g, 0).is_ok());
+    // Trocar dois blocos de ordem mudaria o que foi dito.
+    (0..32).for_each(|i| m.setores.borrow_mut().swap(inicio + i, inicio + 32 + i));
+    assert_eq!(ler_som(&mut g, 0), Err(Falha::Adulterado));
+}
+
+#[test]
+fn voz_apagada_nao_volta_nem_com_uma_copia_do_resto() {
+    let m = Memoria::nova();
+    let mut g = abrir(&m).unwrap();
+    gravar_som(&mut g, 0, &voz(3 * BLOCO, 1), 50);
+    g.apagar_som(0, &mut Sorte(9)).unwrap();
+    assert_eq!(ler_som(&mut g, 0).unwrap(), b"");
+    // Nem a cópia de segurança da gaveta guarda a chave.
+    g.restaurar(GAVETA_DOS_SONS, &mut Sorte(10)).unwrap();
+    assert_eq!(ler_som(&mut g, 0).unwrap(), b"");
+    // Uma ficha estragada não prende o lugar para sempre.
+    for copia in 0..2 {
+        m.setores.borrow_mut()[1 + (GAVETA_DOS_SONS * 2 + copia) * 33][0] ^= 1;
+    }
+    assert_eq!(ler_som(&mut g, 0), Err(Falha::Adulterado));
+    g.apagar_som(0, &mut Sorte(11)).unwrap();
+    gravar_som(&mut g, 0, b"de novo", 70);
+    assert_eq!(ler_som(&mut g, 0).unwrap(), b"de novo");
+}
+
+#[test]
+fn faltar_luz_gravando_guarda_o_que_ja_foi_dito() {
+    let dados = voz(3 * BLOCO, 1);
+    for energia in (0..210).step_by(7) {
+        let m = Memoria::nova();
+        let mut g = abrir(&m).unwrap();
+        *m.energia.borrow_mut() = energia;
+        let mut s = g.novo_som(0, &mut Sorte(5)).unwrap();
+        let feitos = dados.chunks(BLOCO).take_while(|d| g.juntar_som(&mut s, d, &mut Sorte(6)).is_ok()).count();
+        *m.energia.borrow_mut() = usize::MAX;
+        let lido = ler_som(&mut abrir(&m).unwrap(), 0).unwrap();
+        assert!(lido.len() >= feitos * BLOCO && dados.starts_with(&lido), "{energia}");
+    }
 }

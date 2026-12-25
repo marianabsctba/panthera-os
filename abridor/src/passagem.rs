@@ -5,7 +5,10 @@ const PERGUNTA: &[u8] = b"PANTHERA?";
 /// O kernel recebeu um pedaço e aceita o próximo.
 const MAIS: &[u8] = b"MAIS";
 const PEDACO: usize = 8;
-const MAIOR: usize = 1 << 20;
+/// Soma de conferência, em hexadecimal, depois do arquivo.
+const SOMA: usize = 16;
+/// Um PDF inteiro, com a maior gravação dentro.
+const MAIOR: usize = (1 << 20) + gaveta::som::MAIOR_SOM;
 
 /// Tipos de arquivo aceitos. A extensão nunca vem de dentro da máquina virtual.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -59,22 +62,23 @@ pub fn atender(
             }
             continue;
         }
-        let Some((tipo, tamanho, soma)) = cabecalho(l) else {
+        let Some((tipo, tamanho)) = cabecalho(l) else {
             // Só a quebra sai: um campo vazio no fim termina em tabulação.
             if let Ok(l) = std::str::from_utf8(&linha).map(|l| l.trim_end_matches(['\r', '\n'])) {
                 receber(Recado::Linha(l))?;
             }
             continue;
         };
-        let mut dados = vec![0; tamanho];
+        let mut dados = vec![0; tamanho + SOMA];
         de_la.read_exact(&mut dados)?;
-        if somar(&dados) == soma && comeca_certo(tipo, &dados) {
+        let soma = dados.split_off(tamanho);
+        if format!("{:016x}", somar(&dados)).as_bytes() == soma && comeca_certo(tipo, &dados) {
             receber(Recado::Arquivo(tipo, &dados))?;
         }
     }
 }
 
-fn cabecalho(linha: &[u8]) -> Option<(Tipo, usize, u64)> {
+fn cabecalho(linha: &[u8]) -> Option<(Tipo, usize)> {
     let mut partes = std::str::from_utf8(linha).ok()?.strip_prefix("ARQUIVO ")?.split(' ');
     let tipo = match partes.next()? {
         "0" => Tipo::Pdf,
@@ -82,8 +86,7 @@ fn cabecalho(linha: &[u8]) -> Option<(Tipo, usize, u64)> {
         _ => return None,
     };
     let tamanho = partes.next()?.parse().ok().filter(|t| (1..=MAIOR).contains(t))?;
-    let soma = u64::from_str_radix(partes.next()?, 16).ok()?;
-    partes.next().is_none().then_some((tipo, tamanho, soma))
+    partes.next().is_none().then_some((tipo, tamanho))
 }
 
 fn comeca_certo(tipo: Tipo, dados: &[u8]) -> bool {
@@ -129,14 +132,15 @@ mod testes {
     }
 
     fn arquivo(tipo: u8, dados: &[u8]) -> Vec<u8> {
-        let mut f = format!("\nARQUIVO {tipo} {} {:016x}\n", dados.len(), somar(dados)).into_bytes();
+        let mut f = format!("\nARQUIVO {tipo} {}\n", dados.len()).into_bytes();
         f.extend(dados);
+        f.extend(format!("{:016x}\n", somar(dados)).bytes());
         f
     }
 
     #[test]
     fn entrega_a_chave_uma_vez_e_recebe_arquivos() {
-        let pdf = b"%PDF-1.4\nPANTHERA?\nARQUIVO 1 3 0\n\xFF";
+        let pdf = b"%PDF-1.4\nPANTHERA?\nARQUIVO 1 3\n\xFF";
         let fluxo = [b"lixo do firmware\x1B[2J\r\n\nPANTHERA?\n".to_vec(), arquivo(0, pdf), b"\nPANTHERA?\n\nMAIS\n\nMAIS\n".to_vec(), arquivo(1, b"a;b")].concat();
         let (enviado, arquivos) = conversar(&fluxo);
         assert_eq!(enviado, "CHAVE SECRETA\n");
@@ -146,10 +150,10 @@ mod testes {
     #[test]
     fn recusa_o_que_nao_confere() {
         let ruins: [&[u8]; 6] = [
-            b"\nARQUIVO 0 5 0000000000000000\n%PDF-",
-            b"\nARQUIVO 9 1 0\nx",
-            b"\nARQUIVO 0 99999999999 0\nx",
-            b"\nARQUIVO 0 0 0\n",
+            b"\nARQUIVO 0 5\n%PDF-0000000000000000\n",
+            b"\nARQUIVO 9 1\nx",
+            b"\nARQUIVO 0 99999999999\nx",
+            b"\nARQUIVO 0 0\n",
             &arquivo(0, b"MZ executavel"),
             &arquivo(1, b"%PDF-1.4")[..20],
         ];
