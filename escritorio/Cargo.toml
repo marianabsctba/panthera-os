@@ -5,6 +5,9 @@ edition = "2021"
 description = "Editor de texto, planilha e exportação sem metadados"
 publish = false
 
+[dependencies]
+abi = { path = "../abi" }
+
 [lints.rust]
 unsafe_code = "forbid"
 missing_docs = "deny"

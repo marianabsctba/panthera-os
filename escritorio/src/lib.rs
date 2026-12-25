@@ -2,6 +2,7 @@
 #![cfg_attr(not(test), no_std)]
 
 pub mod formula;
+pub mod linha;
 pub mod numero;
 pub mod pdf;
 pub mod planilha;
